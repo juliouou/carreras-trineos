@@ -15,6 +15,8 @@ class KartState {
   double heading; // radianes; 0 apunta hacia +Z
   double speed;
   double bankAngle; // inclinación lateral al girar
+  double boostTimer; // segundos restantes de turbo por pad
+  double lateralDrift; // derrape lateral en hielo/curvas
   double aiProgress; // índice flotante a lo largo de la spline cerrada
   double aiSpeed;
   double aiLaneOffset;
@@ -28,6 +30,8 @@ class KartState {
     required this.heading,
     this.speed = 0,
     this.bankAngle = 0,
+    this.boostTimer = 0,
+    this.lateralDrift = 0,
     this.aiProgress = 0,
     this.aiSpeed = 0,
     this.aiLaneOffset = 0,
@@ -38,9 +42,12 @@ class KartState {
 class RaceSimulation {
   RaceTrack track;
   RacerProfile playerRacer;
+  TrackVariant variant;
   late List<TrackPoint> spline;
   late List<KartState> karts;
   late KartState player;
+  Set<int> _boostIndices = const {};
+  Set<int> _specialIndices = const {};
 
   bool running = false;
   int currentLapMs = 0;
@@ -51,15 +58,55 @@ class RaceSimulation {
   RaceSimulation({
     required this.track,
     required this.playerRacer,
+    this.variant = TrackVariant.classic,
   }) {
-    reset(track: track, playerRacer: playerRacer);
+    reset(track: track, playerRacer: playerRacer, variant: variant);
   }
 
-  void reset({RaceTrack? track, RacerProfile? playerRacer}) {
+  bool get isBoosting => player.boostTimer > 0.05;
+  bool get isOnSpecialZone => _specialIndices.contains(_lastNearestIndex);
+  Set<int> get boostIndices => _boostIndices;
+  Set<int> get specialIndices => _specialIndices;
+
+  void reset({
+    RaceTrack? track,
+    RacerProfile? playerRacer,
+    TrackVariant? variant,
+  }) {
     if (track != null) this.track = track;
     if (playerRacer != null) this.playerRacer = playerRacer;
+    if (variant != null) this.variant = variant;
 
-    spline = this.track.sampleClosedSpline(segmentsPerSpan: 18);
+    spline = this.track.sampleClosedSpline(
+          segmentsPerSpan: 18,
+          mirrored: this.variant.isMirrored,
+        );
+    final n = spline.length;
+
+    // Precalcular pads Turbo (en modo Turbo se duplican los pads intermedios)
+    final boosts = <int>{};
+    for (final pct in this.track.boostFractions) {
+      final idx = ((pct / 100.0) * n).round() % n;
+      boosts.add(idx);
+      if (this.variant.isTurbo) {
+        final extra = (((pct + 12) % 100) / 100.0 * n).round() % n;
+        boosts.add(extra);
+      }
+    }
+    _boostIndices = boosts;
+
+    // Precalcular zonas especiales de superficie (puente madera, hielo, neón, lava)
+    final special = <int>{};
+    for (final range in this.track.specialZoneRanges) {
+      if (range.length < 2) continue;
+      final start = ((range[0] / 100.0) * n).floor().clamp(0, n - 1);
+      final end = ((range[1] / 100.0) * n).ceil().clamp(0, n - 1);
+      for (int i = start; i <= end; i++) {
+        special.add(i);
+      }
+    }
+    _specialIndices = special;
+
     final p0 = spline[0];
     final p1 = spline[1];
     final startHeading = math.atan2(p1.x - p0.x, p1.z - p0.z);
@@ -76,7 +123,7 @@ class RaceSimulation {
     karts = [player];
     final rivals = kRacers.where((r) => r.id != this.playerRacer.id).toList();
     for (int i = 0; i < rivals.length; i++) {
-      final progress = (1.5 + i * 1.3) % spline.length;
+      final progress = (1.5 + i * 1.3) % n;
       final lane = i.isEven ? -3.0 : 3.0;
       final pos = _sampleAt(progress, lane);
       karts.add(KartState(
@@ -87,7 +134,7 @@ class RaceSimulation {
         z: pos.z,
         heading: pos.heading,
         aiProgress: progress,
-        aiSpeed: 13.0 + (i % 3) * 1.6,
+        aiSpeed: (13.0 + (i % 3) * 1.6) * (this.variant.isTurbo ? 1.12 : 1.0),
         aiLaneOffset: lane,
       ));
     }
@@ -108,6 +155,11 @@ class RaceSimulation {
     running = false;
   }
 
+  /// Activa manualmente un boost (útil en tests y pads Turbo).
+  void triggerBoost({double duration = 1.45}) {
+    player.boostTimer = math.max(player.boostTimer, duration);
+  }
+
   /// Avanza la simulación usando el vector normalizado del joystick (`dx` giro, `dy` acelerar).
   void step(double dt, Offset joystickInput) {
     final safeDt = dt.clamp(0.0, 0.05);
@@ -125,31 +177,56 @@ class RaceSimulation {
     final throttle = (-joystickInput.dy).clamp(-1.0, 1.0);
     final steer = joystickInput.dx.clamp(-1.0, 1.0);
 
-    const maxSpeed = 38.0;
-    const accel = 28.0;
-    const drag = 1.6;
+    final onIceZone =
+        track.id == 'glacier-drift' && _specialIndices.contains(_lastNearestIndex);
+    final effectiveGrip = (track.grip * (onIceZone ? 0.78 : 1.0)).clamp(0.45, 1.25);
+
+    var maxSpeed =
+        38.0 * track.topSpeedFactor * (variant.isTurbo ? 1.15 : 1.0);
+    if (player.boostTimer > 0.0) {
+      player.boostTimer = math.max(0.0, player.boostTimer - safeDt);
+      maxSpeed *= 1.42;
+      if (player.speed < maxSpeed * 0.78) {
+        player.speed += 52.0 * safeDt;
+      }
+    }
+
+    final accel = 28.0 * (0.85 + 0.15 * effectiveGrip);
+    final drag = 1.6 * effectiveGrip;
 
     if (throttle.abs() > 0.05) {
       player.speed += throttle * accel * safeDt;
-    } else {
+    } else if (player.boostTimer <= 0.0) {
       player.speed -= player.speed * drag * safeDt;
     }
     player.speed = player.speed.clamp(-14.0, maxSpeed);
 
     final speedFactor = (player.speed.abs() / maxSpeed).clamp(0.25, 1.0);
     final directionSign = player.speed >= -0.2 ? 1.0 : -1.0;
-    player.heading += steer * 2.15 * speedFactor * directionSign * safeDt;
+    final turnRate = 2.15 * (0.72 + 0.28 * effectiveGrip);
+    player.heading += steer * turnRate * speedFactor * directionSign * safeDt;
 
-    final targetBank = -steer * 0.28 * speedFactor;
+    final targetBank = -steer * (0.28 + (1.0 - effectiveGrip) * 0.18) * speedFactor;
     player.bankAngle += (targetBank - player.bankAngle) * math.min(1.0, safeDt * 10.0);
 
-    player.x += math.sin(player.heading) * player.speed * safeDt;
-    player.z += math.cos(player.heading) * player.speed * safeDt;
+    final targetDrift = -steer * (1.0 - effectiveGrip).clamp(0.0, 0.5) * speedFactor * 3.5;
+    player.lateralDrift += (targetDrift - player.lateralDrift) * math.min(1.0, safeDt * 6.0);
+
+    final forwardX = math.sin(player.heading);
+    final forwardZ = math.cos(player.heading);
+    player.x += (forwardX * player.speed + forwardZ * player.lateralDrift) * safeDt;
+    player.z += (forwardZ * player.speed - forwardX * player.lateralDrift) * safeDt;
 
     // Mantener al jugador suavemente sobre la pista y altura correcta
     final nearest = _findNearestPoint(player.x, player.z);
     _lastNearestIndex = nearest.index;
     player.y += (nearest.point.y - player.y) * math.min(1.0, safeDt * 8.0);
+
+    // Detectar activación de Boost Pad en la pista
+    if (_boostIndices.contains(nearest.index) &&
+        nearest.distance < track.roadWidth * 0.45) {
+      triggerBoost();
+    }
 
     final maxAllowedDist = track.roadWidth * 0.85;
     if (nearest.distance > maxAllowedDist) {

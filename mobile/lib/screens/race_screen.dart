@@ -18,6 +18,7 @@ class _HudSnapshot {
   final int speedKmh;
   final int progressPct;
   final bool running;
+  final bool boosting;
   final int fps;
 
   const _HudSnapshot({
@@ -25,6 +26,7 @@ class _HudSnapshot {
     required this.speedKmh,
     required this.progressPct,
     required this.running,
+    required this.boosting,
     required this.fps,
   });
 }
@@ -46,6 +48,8 @@ class RaceScreen extends StatefulWidget {
     required this.onRacerChanged,
     required this.sledMesh,
     required this.biomeProps,
+    required this.biomeHeroes,
+    required this.raceFlagMesh,
     required this.airplaneMode,
     required this.onLapSaved,
   });
@@ -56,6 +60,8 @@ class RaceScreen extends StatefulWidget {
   final ValueChanged<RacerProfile> onRacerChanged;
   final SledMesh? sledMesh;
   final Map<String, SledMesh> biomeProps;
+  final Map<String, SledMesh> biomeHeroes;
+  final SledMesh? raceFlagMesh;
   final bool airplaneMode;
   final Future<void> Function() onLapSaved;
 
@@ -75,10 +81,12 @@ class _RaceScreenState extends State<RaceScreen>
       speedKmh: 0,
       progressPct: 0,
       running: false,
+      boosting: false,
       fps: 60,
     ),
   );
 
+  TrackVariant _variant = TrackVariant.classic;
   Duration _lastElapsed = Duration.zero;
   double _hudAccum = 0.0;
   int _fpsFrames = 0;
@@ -124,6 +132,7 @@ class _RaceScreenState extends State<RaceScreen>
         speedKmh: (_sim.player.speed.abs() * 3.8).round(),
         progressPct: _sim.progressPercent,
         running: _sim.running,
+        boosting: _sim.isBoosting,
         fps: _currentFps,
       );
     }
@@ -137,16 +146,37 @@ class _RaceScreenState extends State<RaceScreen>
       _sim.reset(
         track: widget.selectedTrack,
         playerRacer: widget.selectedRacer,
+        variant: _variant,
       );
       _hud.value = _HudSnapshot(
         lapMs: 0,
         speedKmh: 0,
         progressPct: 0,
         running: false,
+        boosting: false,
         fps: _currentFps,
       );
       _sceneTick.tick();
     }
+  }
+
+  void _onVariantChanged(TrackVariant next) {
+    if (_variant == next) return;
+    setState(() => _variant = next);
+    _sim.reset(
+      track: widget.selectedTrack,
+      playerRacer: widget.selectedRacer,
+      variant: next,
+    );
+    _hud.value = _HudSnapshot(
+      lapMs: 0,
+      speedKmh: 0,
+      progressPct: 0,
+      running: false,
+      boosting: false,
+      fps: _currentFps,
+    );
+    _sceneTick.tick();
   }
 
   @override
@@ -221,6 +251,7 @@ class _RaceScreenState extends State<RaceScreen>
         speedKmh: (_sim.player.speed.abs() * 3.8).round(),
         progressPct: _sim.progressPercent,
         running: true,
+        boosting: _sim.isBoosting,
         fps: _currentFps,
       );
       _focusNode.requestFocus();
@@ -233,6 +264,7 @@ class _RaceScreenState extends State<RaceScreen>
       speedKmh: 0,
       progressPct: 0,
       running: true,
+      boosting: false,
       fps: _currentFps,
     );
     await _saveLapToLocalSqlite(measuredMs, label: 'Vuelta cronometrada');
@@ -328,8 +360,10 @@ class _RaceScreenState extends State<RaceScreen>
           _SelectorsBar(
             selectedTrack: widget.selectedTrack,
             selectedRacer: widget.selectedRacer,
+            selectedVariant: _variant,
             onTrackChanged: widget.onTrackChanged,
             onRacerChanged: widget.onRacerChanged,
+            onVariantChanged: _onVariantChanged,
             sledMesh: widget.sledMesh,
           ),
           Expanded(
@@ -344,6 +378,8 @@ class _RaceScreenState extends State<RaceScreen>
                         sim: _sim,
                         sledMesh: widget.sledMesh,
                         biomeProps: widget.biomeProps,
+                        biomeHeroes: widget.biomeHeroes,
+                        raceFlagMesh: widget.raceFlagMesh,
                         repaint: _sceneTick,
                       ),
                     ),
@@ -387,6 +423,45 @@ class _RaceScreenState extends State<RaceScreen>
                                     fontSize: 13,
                                   ),
                                 ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                  decoration: BoxDecoration(
+                                    color: widget.selectedTrack.kerbA.withValues(alpha: 0.35),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: widget.selectedTrack.kerbA.withValues(alpha: 0.75),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    _variant == TrackVariant.classic
+                                        ? widget.selectedTrack.surfaceTag
+                                        : '${widget.selectedTrack.surfaceTag} • ${_variant.label}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                if (snap.boosting) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF00F5D4).withValues(alpha: 0.85),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: const Text(
+                                      '⚡ TURBO',
+                                      style: TextStyle(
+                                        color: Color(0xFF020617),
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                             const SizedBox(height: 4),
@@ -498,15 +573,19 @@ class _SelectorsBar extends StatelessWidget {
   const _SelectorsBar({
     required this.selectedTrack,
     required this.selectedRacer,
+    required this.selectedVariant,
     required this.onTrackChanged,
     required this.onRacerChanged,
+    required this.onVariantChanged,
     required this.sledMesh,
   });
 
   final RaceTrack selectedTrack;
   final RacerProfile selectedRacer;
+  final TrackVariant selectedVariant;
   final ValueChanged<RaceTrack> onTrackChanged;
   final ValueChanged<RacerProfile> onRacerChanged;
+  final ValueChanged<TrackVariant> onVariantChanged;
   final SledMesh? sledMesh;
 
   @override
@@ -517,7 +596,7 @@ class _SelectorsBar extends StatelessWidget {
       child: Column(
         children: [
           SizedBox(
-            height: 36,
+            height: 34,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: kRaceTracks.length,
@@ -526,6 +605,7 @@ class _SelectorsBar extends StatelessWidget {
                 final track = kRaceTracks[index];
                 final active = track.id == selectedTrack.id;
                 return ChoiceChip(
+                  visualDensity: VisualDensity.compact,
                   selected: active,
                   label: Text('${index + 1}. ${track.name}'),
                   onSelected: (_) => onTrackChanged(track),
@@ -542,6 +622,94 @@ class _SelectorsBar extends StatelessWidget {
                 );
               },
             ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              const Text(
+                'Variante:',
+                style: TextStyle(
+                  color: Colors.white60,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final v in TrackVariant.values) ...[
+                        Tooltip(
+                          message: v.subtitle,
+                          child: ChoiceChip(
+                            visualDensity: const VisualDensity(
+                              vertical: -3,
+                            ),
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            labelPadding:
+                                const EdgeInsets.symmetric(horizontal: 4),
+                            selected: selectedVariant == v,
+                            avatar: selectedVariant == v
+                                ? null
+                                : Icon(
+                                    v == TrackVariant.turbo
+                                        ? Icons.bolt
+                                        : (v == TrackVariant.mirror
+                                            ? Icons.swap_horiz
+                                            : Icons.route),
+                                    size: 14,
+                                    color: v == TrackVariant.turbo
+                                        ? const Color(0xFFFBBF24)
+                                        : Colors.white70,
+                                  ),
+                            label: Text(v.label),
+                            onSelected: (_) => onVariantChanged(v),
+                            selectedColor: v == TrackVariant.turbo
+                                ? const Color(0xFFF59E0B)
+                                : const Color(0xFF7C3AED),
+                            checkmarkColor: v == TrackVariant.turbo
+                                ? const Color(0xFF020617)
+                                : Colors.white,
+                            labelStyle: TextStyle(
+                              color: selectedVariant == v
+                                  ? (v == TrackVariant.turbo
+                                      ? const Color(0xFF020617)
+                                      : Colors.white)
+                                  : Colors.white70,
+                              fontSize: 11.5,
+                              fontWeight: selectedVariant == v
+                                  ? FontWeight.bold
+                                  : FontWeight.normal,
+                            ),
+                            backgroundColor: Colors.white10,
+                            side: BorderSide(
+                              color: selectedVariant == v
+                                  ? (v == TrackVariant.turbo
+                                      ? const Color(0xFFFDE047)
+                                      : const Color(0xFFC4B5FD))
+                                  : Colors.white24,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              Text(
+                selectedTrack.surfaceTag,
+                style: const TextStyle(
+                  color: Colors.white54,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
           SizedBox(

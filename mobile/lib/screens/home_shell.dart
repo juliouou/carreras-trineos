@@ -26,6 +26,8 @@ class _HomeShellState extends State<HomeShell> {
   RacerProfile _selectedRacer = kRacers.first;
   SledMesh? _sledMesh;
   Map<String, SledMesh> _biomeProps = const {};
+  Map<String, SledMesh> _biomeHeroes = const {};
+  SledMesh? _raceFlagMesh;
   int _pendingCount = 0;
   int _refreshTick = 0;
 
@@ -43,12 +45,18 @@ class _HomeShellState extends State<HomeShell> {
       _sledMesh = mesh;
     });
 
-    // Cargar los 5 props de escenario de Blender en paralelo sin bloquear la UI.
+    // Cargar los props secundarios, Hero Landmarks y bandera racing en paralelo sin bloquear la UI.
     try {
-      final props = await SledMesh.loadBiomeProps();
+      final results = await Future.wait<Object?>([
+        SledMesh.loadBiomeProps(),
+        SledMesh.loadBiomeHeroes(),
+        SledMesh.loadRaceFlag(),
+      ]);
       if (!mounted) return;
       setState(() {
-        _biomeProps = props;
+        _biomeProps = results[0] as Map<String, SledMesh>;
+        _biomeHeroes = results[1] as Map<String, SledMesh>;
+        _raceFlagMesh = results[2] as SledMesh?;
       });
     } catch (_) {}
 
@@ -175,6 +183,8 @@ class _HomeShellState extends State<HomeShell> {
             onRacerChanged: (r) => setState(() => _selectedRacer = r),
             sledMesh: _sledMesh,
             biomeProps: _biomeProps,
+            biomeHeroes: _biomeHeroes,
+            raceFlagMesh: _raceFlagMesh,
             airplaneMode: offline,
             onLapSaved: _refreshPendingCounter,
           ),

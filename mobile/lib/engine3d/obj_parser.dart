@@ -32,6 +32,8 @@ class SledMesh {
 
   static SledMesh? _cached;
   static Map<String, SledMesh>? _cachedProps;
+  static Map<String, SledMesh>? _cachedHeroes;
+  static SledMesh? _cachedFlag;
 
   /// Carga y cachea los 5 props de escenario generados por Blender para cada bioma.
   static Future<Map<String, SledMesh>> loadBiomeProps() async {
@@ -57,6 +59,47 @@ class SledMesh {
     }
     _cachedProps = result;
     return result;
+  }
+
+  /// Carga y cachea los 5 Hero Landmarks arquitectónicos de Blender para cada bioma.
+  static Future<Map<String, SledMesh>> loadBiomeHeroes() async {
+    if (_cachedHeroes != null) return _cachedHeroes!;
+    const mapping = <String, String>{
+      'alpine-loop': 'assets/models/prop_alpine_chalet.obj',
+      'glacier-drift': 'assets/models/prop_glacier_arch.obj',
+      'aurora-ridge': 'assets/models/prop_aurora_arch.obj',
+      'pine-canyon': 'assets/models/prop_canyon_tower.obj',
+      'frost-volcano': 'assets/models/prop_volcano_arch.obj',
+    };
+    final result = <String, SledMesh>{};
+    for (final entry in mapping.entries) {
+      try {
+        final raw = await rootBundle.loadString(entry.value);
+        final parsed = parseObj(raw);
+        if (parsed.faces.isNotEmpty) {
+          result[entry.key] = parsed;
+        }
+      } catch (_) {
+        // Opcional: si falla, el circuito mantiene sus props secundarios.
+      }
+    }
+    _cachedHeroes = result;
+    return result;
+  }
+
+  /// Carga y cachea la bandera racing de Blender para marcar curvas cerradas.
+  static Future<SledMesh?> loadRaceFlag() async {
+    if (_cachedFlag != null) return _cachedFlag;
+    try {
+      final raw = await rootBundle.loadString('assets/models/prop_race_flag.obj');
+      final parsed = parseObj(raw);
+      if (parsed.faces.isNotEmpty) {
+        _cachedFlag = parsed;
+      }
+    } catch (_) {
+      return null;
+    }
+    return _cachedFlag;
   }
 
   /// Carga y cachea la malla base exportada por Blender.

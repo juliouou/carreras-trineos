@@ -8,16 +8,18 @@ import 'package:vector_math/vector_math_64.dart' as vm;
 import 'obj_parser.dart';
 import 'race_physics.dart';
 
-/// Geometría precalculada de un circuito para evitar `sqrt()` y asignaciones por frame.
+enum _PropKind { secondary, hero, flag }
+
+/// Geometría precalculada de un circuito + variante para evitar `sqrt()` y allocs por frame.
 class _CachedTrackGeometry {
-  final String trackId;
+  final String cacheKey;
   final List<_RoadSeg> segments;
   final List<_PropPlacement> props;
   final _StartGateData startGate;
   final List<Offset> minimapPts;
 
   const _CachedTrackGeometry({
-    required this.trackId,
+    required this.cacheKey,
     required this.segments,
     required this.props,
     required this.startGate,
@@ -26,24 +28,35 @@ class _CachedTrackGeometry {
 
   factory _CachedTrackGeometry.build(RaceSimulation sim) {
     final spline = sim.spline;
+    final n = spline.length;
     final halfRoad = sim.track.roadWidth * 0.5;
     const kerbW = 1.15;
     final segments = <_RoadSeg>[];
     final props = <_PropPlacement>[];
     late _StartGateData startGate;
     final minimapPts = <Offset>[];
+    final boostSet = sim.boostIndices;
+    final specialSet = sim.specialIndices;
 
     const mapScale = 0.31;
-    for (int i = 0; i < spline.length; i++) {
+    for (int i = 0; i < n; i++) {
       final a = spline[i];
-      final b = spline[(i + 1) % spline.length];
+      final b = spline[(i + 1) % n];
+      final prev = spline[(i - 1 + n) % n];
       minimapPts.add(Offset(a.x * mapScale, a.z * mapScale));
 
       final tx = b.x - a.x;
       final tz = b.z - a.z;
       final len = math.max(math.sqrt(tx * tx + tz * tz), 1e-4);
-      final nx = -tz / len;
-      final nz = tx / len;
+      final utx = tx / len;
+      final utz = tz / len;
+      final nx = -utz;
+      final nz = utx;
+
+      final ptx = a.x - prev.x;
+      final ptz = a.z - prev.z;
+      final plen = math.max(math.sqrt(ptx * ptx + ptz * ptz), 1e-4);
+      final turnCross = (ptx / plen) * utz - (ptz / plen) * utx;
 
       final aL = vm.Vector3(a.x + nx * halfRoad, a.y, a.z + nz * halfRoad);
       final aR = vm.Vector3(a.x - nx * halfRoad, a.y, a.z - nz * halfRoad);
@@ -56,6 +69,114 @@ class _CachedTrackGeometry {
       final bKR = vm.Vector3(b.x - nx * (halfRoad + kerbW), b.y + 0.02, b.z - nz * (halfRoad + kerbW));
 
       const cW = 0.24;
+      final isBoost = boostSet.contains(i);
+      final isSpecial = specialSet.contains(i);
+
+      final specialQuads = <_Quad>[];
+      if (isSpecial) {
+        final accent = sim.track.surfaceAccentColor;
+        switch (sim.track.id) {
+          case 'pine-canyon':
+            // Tablones transversales de puente de madera
+            if (i.isEven) {
+              specialQuads.add(_Quad(
+                vm.Vector3(a.x + nx * (halfRoad - 0.5), 0.035, a.z + nz * (halfRoad - 0.5)),
+                vm.Vector3(a.x - nx * (halfRoad - 0.5), 0.035, a.z - nz * (halfRoad - 0.5)),
+                vm.Vector3(b.x - nx * (halfRoad - 0.5), 0.035, b.z - nz * (halfRoad - 0.5)),
+                vm.Vector3(b.x + nx * (halfRoad - 0.5), 0.035, b.z + nz * (halfRoad - 0.5)),
+                accent.withValues(alpha: 0.72),
+              ));
+            } else {
+              specialQuads.add(_Quad(
+                vm.Vector3(a.x + nx * (halfRoad - 0.5), 0.035, a.z + nz * (halfRoad - 0.5)),
+                vm.Vector3(a.x - nx * (halfRoad - 0.5), 0.035, a.z - nz * (halfRoad - 0.5)),
+                vm.Vector3(b.x - nx * (halfRoad - 0.5), 0.035, b.z - nz * (halfRoad - 0.5)),
+                vm.Vector3(b.x + nx * (halfRoad - 0.5), 0.035, b.z + nz * (halfRoad - 0.5)),
+                const Color(0xFF6B4226).withValues(alpha: 0.72),
+              ));
+            }
+            break;
+          case 'glacier-drift':
+            // Capa brillante de hielo resbaladizo
+            specialQuads.add(_Quad(
+              vm.Vector3(a.x + nx * (halfRoad * 0.85), 0.035, a.z + nz * (halfRoad * 0.85)),
+              vm.Vector3(a.x - nx * (halfRoad * 0.85), 0.035, a.z - nz * (halfRoad * 0.85)),
+              vm.Vector3(b.x - nx * (halfRoad * 0.85), 0.035, b.z - nz * (halfRoad * 0.85)),
+              vm.Vector3(b.x + nx * (halfRoad * 0.85), 0.035, b.z + nz * (halfRoad * 0.85)),
+              accent.withValues(alpha: 0.34),
+            ));
+            break;
+          case 'aurora-ridge':
+            // Carriles laterales neón boreal
+            for (final side in const [-1.0, 1.0]) {
+              final r0 = side * (halfRoad - 1.35);
+              final r1 = side * (halfRoad - 0.55);
+              specialQuads.add(_Quad(
+                vm.Vector3(a.x + nx * r0, 0.04, a.z + nz * r0),
+                vm.Vector3(a.x + nx * r1, 0.04, a.z + nz * r1),
+                vm.Vector3(b.x + nx * r1, 0.04, b.z + nz * r1),
+                vm.Vector3(b.x + nx * r0, 0.04, b.z + nz * r0),
+                (i.isEven ? accent : const Color(0xFFA78BFA)).withValues(alpha: 0.82),
+              ));
+            }
+            break;
+          case 'frost-volcano':
+            // Grietas/bordes incandescentes de magma
+            for (final side in const [-1.0, 1.0]) {
+              final r0 = side * (halfRoad - 1.25);
+              final r1 = side * (halfRoad - 0.45);
+              specialQuads.add(_Quad(
+                vm.Vector3(a.x + nx * r0, 0.04, a.z + nz * r0),
+                vm.Vector3(a.x + nx * r1, 0.04, a.z + nz * r1),
+                vm.Vector3(b.x + nx * r1, 0.04, b.z + nz * r1),
+                vm.Vector3(b.x + nx * r0, 0.04, b.z + nz * r0),
+                (i % 3 == 0 ? const Color(0xFFFBBF24) : accent).withValues(alpha: 0.78),
+              ));
+            }
+            break;
+          default:
+            // Nieve fresca en bordes del Circuito Alpino
+            for (final side in const [-1.0, 1.0]) {
+              final r0 = side * (halfRoad - 1.4);
+              final r1 = side * halfRoad;
+              specialQuads.add(_Quad(
+                vm.Vector3(a.x + nx * r0, 0.035, a.z + nz * r0),
+                vm.Vector3(a.x + nx * r1, 0.035, a.z + nz * r1),
+                vm.Vector3(b.x + nx * r1, 0.035, b.z + nz * r1),
+                vm.Vector3(b.x + nx * r0, 0.035, b.z + nz * r0),
+                accent.withValues(alpha: 0.48),
+              ));
+            }
+        }
+      }
+
+      final boostQuads = <_Quad>[];
+      if (isBoost) {
+        final padW = halfRoad * 0.46;
+        final cx0 = (a.x + b.x) * 0.5;
+        final cz0 = (a.z + b.z) * 0.5;
+        // Base turquesa brillante del Turbo Pad
+        boostQuads.add(_Quad(
+          vm.Vector3(a.x + nx * padW, 0.05, a.z + nz * padW),
+          vm.Vector3(a.x - nx * padW, 0.05, a.z - nz * padW),
+          vm.Vector3(b.x - nx * padW, 0.05, b.z - nz * padW),
+          vm.Vector3(b.x + nx * padW, 0.05, b.z + nz * padW),
+          const Color(0xFF00F5D4),
+        ));
+        // Chevron dorado central que apunta en el sentido de marcha
+        final tipX = cx0 + utx * 1.4;
+        final tipZ = cz0 + utz * 1.4;
+        final backX = cx0 - utx * 1.1;
+        final backZ = cz0 - utz * 1.1;
+        boostQuads.add(_Quad(
+          vm.Vector3(backX + nx * (padW * 0.72), 0.06, backZ + nz * (padW * 0.72)),
+          vm.Vector3(tipX + nx * 0.2, 0.06, tipZ + nz * 0.2),
+          vm.Vector3(tipX - nx * 0.2, 0.06, tipZ - nz * 0.2),
+          vm.Vector3(backX - nx * (padW * 0.72), 0.06, backZ - nz * (padW * 0.72)),
+          const Color(0xFFFACC15),
+        ));
+      }
+
       segments.add(_RoadSeg(
         index: i,
         cx: (a.x + b.x) * 0.5,
@@ -72,10 +193,12 @@ class _CachedTrackGeometry {
         cAR: vm.Vector3(a.x - nx * cW, a.y + 0.03, a.z - nz * cW),
         cBR: vm.Vector3(b.x - nx * cW, b.y + 0.03, b.z - nz * cW),
         cBL: vm.Vector3(b.x + nx * cW, b.y + 0.03, b.z + nz * cW),
+        specialQuads: specialQuads,
+        boostQuads: boostQuads,
       ));
 
       if (i == 2) {
-        const postH = 7.2;
+        const postH = 7.4;
         final leftBase = vm.Vector3(a.x + nx * (halfRoad + 1.0), a.y, a.z + nz * (halfRoad + 1.0));
         final rightBase = vm.Vector3(a.x - nx * (halfRoad + 1.0), a.y, a.z - nz * (halfRoad + 1.0));
         final leftTop = vm.Vector3(leftBase.x, leftBase.y + postH, leftBase.z);
@@ -98,35 +221,77 @@ class _CachedTrackGeometry {
           rightBase: rightBase,
           leftTop: leftTop,
           rightTop: rightTop,
-          leftOuterBase: vm.Vector3(leftBase.x - nx * 0.8, leftBase.y, leftBase.z - nz * 0.8),
-          leftOuterTop: vm.Vector3(leftTop.x - nx * 0.8, leftTop.y, leftTop.z - nz * 0.8),
-          rightOuterBase: vm.Vector3(rightBase.x + nx * 0.8, rightBase.y, rightBase.z + nz * 0.8),
-          rightOuterTop: vm.Vector3(rightTop.x + nx * 0.8, rightTop.y, rightTop.z + nz * 0.8),
-          bannerLeft: vm.Vector3(leftTop.x, leftTop.y - 1.3, leftTop.z),
-          bannerRight: vm.Vector3(rightTop.x, rightTop.y - 1.3, rightTop.z),
+          leftOuterBase: vm.Vector3(leftBase.x - nx * 0.85, leftBase.y, leftBase.z - nz * 0.85),
+          leftOuterTop: vm.Vector3(leftTop.x - nx * 0.85, leftTop.y, leftTop.z - nz * 0.85),
+          rightOuterBase: vm.Vector3(rightBase.x + nx * 0.85, rightBase.y, rightBase.z + nz * 0.85),
+          rightOuterTop: vm.Vector3(rightTop.x + nx * 0.85, rightTop.y, rightTop.z + nz * 0.85),
+          bannerLeft: vm.Vector3(leftTop.x, leftTop.y - 1.35, leftTop.z),
+          bannerRight: vm.Vector3(rightTop.x, rightTop.y - 1.35, rightTop.z),
+          upperLeft: vm.Vector3(leftTop.x, leftTop.y + 0.55, leftTop.z),
+          upperRight: vm.Vector3(rightTop.x, rightTop.y + 0.55, rightTop.z),
           checkers: checkers,
         );
       }
 
-      // Colocar props 3D de Blender a ambos lados del circuito (similar al diorama)
+      // Set-dressing:
+      // 1) Hero Landmarks (impacto inmediato cerca de salida + cada 14 segmentos)
+      final faceTrackYaw = math.atan2(-nx, -nz);
+      if (i == 9 || (i > 12 && i % 14 == 0)) {
+        final onLeft = i == 9 ? false : ((i ~/ 14).isEven);
+        final sign = onLeft ? 1.0 : -1.0;
+        final off = halfRoad + 8.6;
+        props.add(_PropPlacement(
+          pos: vm.Vector3(a.x + nx * off * sign, 0.0, a.z + nz * off * sign),
+          yaw: onLeft ? faceTrackYaw : faceTrackYaw + math.pi,
+          scale: 1.25 + ((i * 3) % 3) * 0.12,
+          kind: _PropKind.hero,
+        ));
+      }
+
+      // 2) Banderas racing en curvas cerradas (lectura de velocidad y anticipación)
+      if (i > 4 && i % 3 == 0 && turnCross.abs() > 0.065) {
+        final outerSign = turnCross > 0 ? 1.0 : -1.0;
+        final off = halfRoad + 2.35;
+        props.add(_PropPlacement(
+          pos: vm.Vector3(a.x + nx * off * outerSign, 0.0, a.z + nz * off * outerSign),
+          yaw: outerSign > 0 ? faceTrackYaw : faceTrackYaw + math.pi,
+          scale: 1.05,
+          kind: _PropKind.flag,
+        ));
+      }
+
+      // 3) Clústeres orgánicos de props secundarios (manteniendo el corredor libre)
       if (i % 4 == 0) {
-        final offL = halfRoad + 4.2 + ((i * 5) % 4);
-        final offR = halfRoad + 4.6 + ((i * 3) % 4);
+        final offL = halfRoad + 4.4 + ((i * 5) % 4);
+        final offR = halfRoad + 4.8 + ((i * 3) % 4);
         props.add(_PropPlacement(
           pos: vm.Vector3(a.x + nx * offL, 0.0, a.z + nz * offL),
           yaw: (i * 1.37) % (math.pi * 2),
-          scale: 0.95 + ((i * 3) % 4) * 0.12,
+          scale: 0.92 + ((i * 3) % 4) * 0.13,
+          kind: _PropKind.secondary,
         ));
         props.add(_PropPlacement(
           pos: vm.Vector3(a.x - nx * offR, 0.0, a.z - nz * offR),
           yaw: (i * 2.13 + 0.8) % (math.pi * 2),
-          scale: 0.90 + ((i * 5) % 4) * 0.12,
+          scale: 0.88 + ((i * 5) % 4) * 0.13,
+          kind: _PropKind.secondary,
         ));
+        // Pequeño compañero de fondo cada 8 segmentos para profundidad de paisaje
+        if (i % 8 == 0) {
+          final sign = (i % 16 == 0) ? 1.0 : -1.0;
+          final deepOff = halfRoad + 11.2 + ((i * 7) % 5);
+          props.add(_PropPlacement(
+            pos: vm.Vector3(a.x + nx * deepOff * sign, 0.0, a.z + nz * deepOff * sign),
+            yaw: (i * 0.93) % (math.pi * 2),
+            scale: 1.18 + ((i * 2) % 3) * 0.14,
+            kind: _PropKind.secondary,
+          ));
+        }
       }
     }
 
     return _CachedTrackGeometry(
-      trackId: sim.track.id,
+      cacheKey: '${sim.track.id}_${sim.variant.name}',
       segments: segments,
       props: props,
       startGate: startGate,
@@ -268,11 +433,15 @@ class RaceScenePainter extends CustomPainter {
   final RaceSimulation sim;
   final SledMesh? sledMesh;
   final Map<String, SledMesh> biomeProps;
+  final Map<String, SledMesh> biomeHeroes;
+  final SledMesh? raceFlagMesh;
 
   RaceScenePainter({
     required this.sim,
     required this.sledMesh,
     required this.biomeProps,
+    required this.biomeHeroes,
+    required this.raceFlagMesh,
     super.repaint,
   });
 
@@ -309,12 +478,20 @@ class RaceScenePainter extends CustomPainter {
     'foliage': Color(0xFF1C5C33),
     'snow': Color(0xFFF0F8FF),
     'ice_main': Color(0xFF24AEF2),
+    'ice_dark': Color(0xFF0C4A6E),
     'ice_highlight': Color(0xFFB8F0FF),
     'stone': Color(0xFF33456B),
     'glow': Color(0xFF2EEBC7),
+    'aurora_purple': Color(0xFFA78BFA),
     'rock': Color(0xFF6B5C52),
     'basalt': Color(0xFF2E2438),
     'lava': Color(0xFFFF611A),
+    'ember': Color(0xFFFFB703),
+    'wood': Color(0xFF7C4A27),
+    'roof': Color(0xFF8C2F39),
+    'window_glow': Color(0xFFFFD166),
+    'banner': Color(0xFFF97316),
+    'pole': Color(0xFFE2E8F0),
   };
 
   @override
@@ -327,7 +504,8 @@ class RaceScenePainter extends CustomPainter {
     canvas.clipRect(Offset.zero & size);
 
     final trackId = sim.track.id;
-    if (_trackCache == null || _trackCache!.trackId != trackId) {
+    final cacheKey = '${trackId}_${sim.variant.name}';
+    if (_trackCache == null || _trackCache!.cacheKey != cacheKey) {
       _trackCache = _CachedTrackGeometry.build(sim);
     }
     final geo = _trackCache!;
@@ -395,9 +573,21 @@ class RaceScenePainter extends CustomPainter {
           depthBias: 99.8);
       _pushQuad(camera, seg.aR, seg.aKR, seg.bKR, seg.bR, kerbArgb,
           depthBias: 99.8);
+
+      // Variantes de superficie (puente de madera, hielo, carriles neón, grietas volcánicas)
+      for (final sq in seg.specialQuads) {
+        _pushQuad(camera, sq.a, sq.b, sq.c, sq.d, sq.color.toARGB32(),
+            depthBias: 99.2);
+      }
+
+      // Boost Pads (chevrones luminosos turquesa/dorado)
+      for (final bq in seg.boostQuads) {
+        _pushQuad(camera, bq.a, bq.b, bq.c, bq.d, bq.color.toARGB32(),
+            depthBias: 98.7);
+      }
     }
 
-    // 5. Meta y arco
+    // 5. Meta y arco tematizado por bioma
     final g = geo.startGate;
     for (final ch in g.checkers) {
       _pushQuad(camera, ch.a, ch.b, ch.c, ch.d, ch.color.toARGB32(),
@@ -407,44 +597,105 @@ class RaceScenePainter extends CustomPainter {
     final gateDz = (g.leftTop.z + g.rightTop.z) * 0.5 - camZ;
     final gateFwd = gateDx * sinH + gateDz * cosH;
     if (gateFwd >= 7.5 && gateFwd <= 160.0) {
-      const bannerArgb = 0xFFF59E0B;
-      const postArgb = 0xFFF8FAFC;
+      final bannerArgb = sim.track.gateBannerColor.toARGB32();
+      final postArgb = sim.track.gatePostColor.toARGB32();
       _pushQuad(camera, g.leftTop, g.rightTop, g.bannerRight, g.bannerLeft,
           bannerArgb);
+      _pushQuad(camera, g.upperLeft, g.upperRight, g.rightTop, g.leftTop,
+          postArgb);
       _pushQuad(camera, g.leftBase, g.leftOuterBase, g.leftOuterTop, g.leftTop,
           postArgb);
       _pushQuad(camera, g.rightBase, g.rightOuterBase, g.rightOuterTop,
           g.rightTop, postArgb);
     }
 
-    // 6. Props 3D reales exportados desde Blender 5.3.1 (frustum + backface culling)
+    // 6. Set-dressing 3D real exportado desde Blender 5.3 (frustum + backface culling)
     final propMesh = biomeProps[trackId];
+    final heroMesh = biomeHeroes[trackId];
     final fallbackArgb = sim.track.propColor.toARGB32();
+    final flagBannerArgb = sim.track.kerbA.toARGB32();
     for (final pr in geo.props) {
       final dx = pr.pos.x - camX;
       final dz = pr.pos.z - camZ;
       final fwd = dx * sinH + dz * cosH;
-      if (fwd < -6.0 || fwd > 110.0) continue;
+      final maxDist = pr.kind == _PropKind.hero ? 145.0 : 112.0;
+      if (fwd < -6.0 || fwd > maxDist) continue;
       final side = (dx * cosH - dz * sinH).abs();
-      if (side > fwd * 1.15 + 16.0) continue;
+      if (side > fwd * 1.18 + 20.0) continue;
 
-      if (propMesh != null) {
-        _pushMesh(
-          camera,
-          propMesh,
-          pr.pos.x,
-          pr.pos.y,
-          pr.pos.z,
-          pr.yaw,
-          0.0,
-          pr.scale,
-          camX,
-          camY,
-          camZ,
-          (mat) => (_propPalette[mat]?.toARGB32()) ?? fallbackArgb,
-        );
-      } else {
-        _pushFallbackPine(camera, pr.pos, sim.track.propColor);
+      switch (pr.kind) {
+        case _PropKind.hero:
+          if (heroMesh != null) {
+            _pushMesh(
+              camera,
+              heroMesh,
+              pr.pos.x,
+              pr.pos.y,
+              pr.pos.z,
+              pr.yaw,
+              0.0,
+              pr.scale,
+              camX,
+              camY,
+              camZ,
+              (mat) => (_propPalette[mat]?.toARGB32()) ?? fallbackArgb,
+            );
+          } else if (propMesh != null) {
+            _pushMesh(
+              camera,
+              propMesh,
+              pr.pos.x,
+              pr.pos.y,
+              pr.pos.z,
+              pr.yaw,
+              0.0,
+              pr.scale * 1.35,
+              camX,
+              camY,
+              camZ,
+              (mat) => (_propPalette[mat]?.toARGB32()) ?? fallbackArgb,
+            );
+          }
+          break;
+        case _PropKind.flag:
+          if (raceFlagMesh != null) {
+            _pushMesh(
+              camera,
+              raceFlagMesh!,
+              pr.pos.x,
+              pr.pos.y,
+              pr.pos.z,
+              pr.yaw,
+              0.0,
+              pr.scale,
+              camX,
+              camY,
+              camZ,
+              (mat) => mat == 'banner'
+                  ? flagBannerArgb
+                  : ((_propPalette[mat]?.toARGB32()) ?? 0xFFE2E8F0),
+            );
+          }
+          break;
+        case _PropKind.secondary:
+          if (propMesh != null) {
+            _pushMesh(
+              camera,
+              propMesh,
+              pr.pos.x,
+              pr.pos.y,
+              pr.pos.z,
+              pr.yaw,
+              0.0,
+              pr.scale,
+              camX,
+              camY,
+              camZ,
+              (mat) => (_propPalette[mat]?.toARGB32()) ?? fallbackArgb,
+            );
+          } else {
+            _pushFallbackPine(camera, pr.pos, sim.track.propColor);
+          }
       }
     }
 
@@ -493,9 +744,10 @@ class RaceScenePainter extends CustomPainter {
     // 1 sola llamada GPU drawVertices para TODA la escena 3D
     _batch.flush(canvas, _vertexPaint);
 
-    // 8. Nieve suave en circuitos fríos
-    if (trackId == 'alpine-loop' || trackId == 'glacier-drift') {
-      _drawSnowOverlay(canvas, w, h, animT, count: 22);
+    // 8. Atmósfera viva por bioma + líneas de velocidad al activar Boost Pad
+    _drawBiomeParticles(canvas, w, h, trackId, animT);
+    if (sim.isBoosting) {
+      _drawBoostSpeedLines(canvas, w, h, animT);
     }
 
     // 9. Etiquetas flotantes cacheadas sobre los rivales IA
@@ -553,57 +805,160 @@ class RaceScenePainter extends CustomPainter {
     canvas.drawRect(Rect.fromLTWH(0, 0, w, horizonY + 8), _skyPaint);
 
     if (trackId == 'aurora-ridge') {
-      _fillPaint.color = Colors.white.withValues(alpha: 0.65);
-      for (int i = 0; i < 24; i++) {
+      _fillPaint.color = Colors.white.withValues(alpha: 0.72);
+      for (int i = 0; i < 30; i++) {
         final sx = ((i * 197 + 41) % 1000) * 0.001 * w;
         final sy = ((i * 83 + 17) % 100) * 0.0068 * horizonY;
-        canvas.drawCircle(Offset(sx, sy), (i % 3 == 0) ? 1.8 : 1.1, _fillPaint);
+        final twinkle = 0.75 + 0.25 * math.sin(t * 2.2 + i);
+        canvas.drawCircle(Offset(sx, sy), ((i % 3 == 0) ? 1.8 : 1.1) * twinkle, _fillPaint);
       }
-      final auroraPath = Path()..moveTo(0, horizonY * 0.62);
+      // Doble cortina boreal ondulante (turquesa + violeta)
+      final aurora1 = Path()..moveTo(0, horizonY * 0.65);
       for (int i = 0; i <= 10; i++) {
         final x = (i / 10) * w;
-        final y = horizonY * (0.34 + 0.14 * math.sin(i * 0.9 + t * 0.65));
-        auroraPath.lineTo(x, y);
+        final y = horizonY * (0.30 + 0.14 * math.sin(i * 0.85 + t * 0.65));
+        aurora1.lineTo(x, y);
       }
       for (int i = 10; i >= 0; i--) {
         final x = (i / 10) * w;
-        final y = horizonY * (0.58 + 0.12 * math.sin(i * 0.9 + t * 0.65));
-        auroraPath.lineTo(x, y);
+        final y = horizonY * (0.56 + 0.11 * math.sin(i * 0.85 + t * 0.65));
+        aurora1.lineTo(x, y);
       }
-      auroraPath.close();
-      _fillPaint.color = const Color(0xFF2DD4BF).withValues(alpha: 0.24);
-      canvas.drawPath(auroraPath, _fillPaint);
+      aurora1.close();
+      _fillPaint.color = const Color(0xFF2DD4BF).withValues(alpha: 0.26);
+      canvas.drawPath(aurora1, _fillPaint);
+
+      final aurora2 = Path()..moveTo(0, horizonY * 0.48);
+      for (int i = 0; i <= 10; i++) {
+        final x = (i / 10) * w;
+        final y = horizonY * (0.18 + 0.11 * math.cos(i * 0.75 - t * 0.50));
+        aurora2.lineTo(x, y);
+      }
+      for (int i = 10; i >= 0; i--) {
+        final x = (i / 10) * w;
+        final y = horizonY * (0.38 + 0.09 * math.cos(i * 0.75 - t * 0.50));
+        aurora2.lineTo(x, y);
+      }
+      aurora2.close();
+      _fillPaint.color = const Color(0xFFA78BFA).withValues(alpha: 0.20);
+      canvas.drawPath(aurora2, _fillPaint);
     } else if (trackId == 'frost-volcano') {
       final sunX = w * 0.62;
-      final sunY = horizonY * 0.72;
-      _fillPaint.color = const Color(0xFFFDE68A).withValues(alpha: 0.22);
-      canvas.drawCircle(Offset(sunX, sunY), 64, _fillPaint);
-      _fillPaint.color = const Color(0xFFFFB703).withValues(alpha: 0.85);
+      final sunY = horizonY * 0.74;
+      _fillPaint.color = const Color(0xFFFDE68A).withValues(alpha: 0.24);
+      canvas.drawCircle(Offset(sunX, sunY), 74, _fillPaint);
+      _fillPaint.color = const Color(0xFFFF6B35).withValues(alpha: 0.30);
+      canvas.drawCircle(Offset(sunX, sunY), 52, _fillPaint);
+      _fillPaint.color = const Color(0xFFFFB703).withValues(alpha: 0.88);
       canvas.drawCircle(Offset(sunX, sunY), 34, _fillPaint);
     } else if (trackId == 'glacier-drift') {
+      _fillPaint.color = Colors.white.withValues(alpha: 0.16);
+      canvas.drawCircle(Offset(w * 0.28, horizonY * 0.46), 54, _fillPaint);
+      _fillPaint.color = const Color(0xFFE0F2FE).withValues(alpha: 0.34);
+      canvas.drawCircle(Offset(w * 0.28, horizonY * 0.46), 24, _fillPaint);
+    } else if (trackId == 'pine-canyon') {
+      final sunX = w * 0.74;
+      final sunY = horizonY * 0.58;
+      _fillPaint.color = const Color(0xFFFDE68A).withValues(alpha: 0.20);
+      canvas.drawCircle(Offset(sunX, sunY), 56, _fillPaint);
+      _fillPaint.color = const Color(0xFFFFE599).withValues(alpha: 0.70);
+      canvas.drawCircle(Offset(sunX, sunY), 24, _fillPaint);
+    } else {
+      // Circuito Alpino: sol invernal nítido
       _fillPaint.color = Colors.white.withValues(alpha: 0.18);
-      canvas.drawCircle(Offset(w * 0.28, horizonY * 0.45), 42, _fillPaint);
+      canvas.drawCircle(Offset(w * 0.22, horizonY * 0.40), 48, _fillPaint);
+      _fillPaint.color = Colors.white.withValues(alpha: 0.58);
+      canvas.drawCircle(Offset(w * 0.22, horizonY * 0.40), 20, _fillPaint);
     }
 
-    final shift = (sim.player.heading * 140) % w;
-    _fillPaint.color = sim.track.skyTop.withValues(alpha: 0.36);
-    final path = Path()..moveTo(0, horizonY + 2);
+    // Doble capa de cordilleras en paralaje
+    final farShift = (sim.player.heading * 95) % w;
+    _fillPaint.color = sim.track.skyTop.withValues(alpha: 0.24);
+    final farPath = Path()..moveTo(0, horizonY + 2);
     for (int i = -1; i <= 8; i++) {
-      final baseX = i * (w / 5) - shift * 0.25;
-      final peakH = (trackId == 'pine-canyon' ? 56.0 : 40.0) + ((i.abs() * 29) % 44);
-      path.lineTo(baseX + w * 0.1, horizonY - peakH);
-      path.lineTo(baseX + w * 0.22, horizonY + 2);
+      final baseX = i * (w / 5) - farShift * 0.18;
+      final peakH = 54.0 + ((i.abs() * 37) % 48);
+      farPath.lineTo(baseX + w * 0.11, horizonY - peakH);
+      farPath.lineTo(baseX + w * 0.24, horizonY + 2);
     }
-    path.close();
-    canvas.drawPath(path, _fillPaint);
+    farPath.close();
+    canvas.drawPath(farPath, _fillPaint);
+
+    final nearShift = (sim.player.heading * 140) % w;
+    _fillPaint.color = sim.track.skyTop.withValues(alpha: 0.42);
+    final nearPath = Path()..moveTo(0, horizonY + 2);
+    for (int i = -1; i <= 9; i++) {
+      final baseX = i * (w / 5.5) - nearShift * 0.34;
+      final peakH = (trackId == 'pine-canyon' ? 46.0 : 34.0) + ((i.abs() * 29) % 38);
+      nearPath.lineTo(baseX + w * 0.09, horizonY - peakH);
+      nearPath.lineTo(baseX + w * 0.20, horizonY + 2);
+    }
+    nearPath.close();
+    canvas.drawPath(nearPath, _fillPaint);
   }
 
-  void _drawSnowOverlay(Canvas canvas, double w, double h, double t, {int count = 20}) {
-    _fillPaint.color = Colors.white.withValues(alpha: 0.55);
-    for (int i = 0; i < count; i++) {
-      final x = ((i * 137.0 + t * (14 + (i % 5) * 4)) % w);
-      final y = ((i * 89.0 + t * (38 + (i % 4) * 9)) % h);
-      canvas.drawCircle(Offset(x, y), (i % 3 == 0) ? 2.2 : 1.4, _fillPaint);
+  void _drawBiomeParticles(Canvas canvas, double w, double h, String trackId, double t) {
+    if (trackId == 'frost-volcano') {
+      // Brasas volcánicas naranjas ascendiendo desde el horizonte inferior
+      for (int i = 0; i < 24; i++) {
+        final x = ((i * 151.0 + math.sin(t * 1.4 + i) * 18.0) % w);
+        final y = h - ((i * 97.0 + t * (48 + (i % 5) * 11)) % h);
+        _fillPaint.color = (i.isEven ? const Color(0xFFFF6B35) : const Color(0xFFFACC15))
+            .withValues(alpha: 0.68);
+        canvas.drawCircle(Offset(x, y), (i % 3 == 0) ? 2.6 : 1.7, _fillPaint);
+      }
+    } else if (trackId == 'aurora-ridge') {
+      // Motas luminosas boreales flotando suavemente
+      for (int i = 0; i < 22; i++) {
+        final x = ((i * 163.0 + t * (10 + (i % 4) * 3)) % w);
+        final y = ((i * 101.0 + math.sin(t * 1.1 + i) * 24.0) % h);
+        _fillPaint.color = (i.isEven ? const Color(0xFF2DD4BF) : const Color(0xFFA78BFA))
+            .withValues(alpha: 0.45);
+        canvas.drawCircle(Offset(x, y), (i % 3 == 0) ? 2.4 : 1.5, _fillPaint);
+      }
+    } else if (trackId == 'pine-canyon') {
+      // Motas doradas y nieve suave cruzando el cañón
+      for (int i = 0; i < 20; i++) {
+        final x = ((i * 143.0 + t * (20 + (i % 4) * 5)) % w);
+        final y = ((i * 93.0 + t * (26 + (i % 4) * 7)) % h);
+        _fillPaint.color = (i % 3 == 0 ? const Color(0xFFFDE68A) : Colors.white)
+            .withValues(alpha: 0.42);
+        canvas.drawCircle(Offset(x, y), (i % 3 == 0) ? 2.1 : 1.4, _fillPaint);
+      }
+    } else if (trackId == 'glacier-drift') {
+      // Nevisca diagonal cristalina más rápida
+      _fillPaint.color = const Color(0xFFE0F2FE).withValues(alpha: 0.62);
+      for (int i = 0; i < 26; i++) {
+        final x = ((i * 127.0 + t * (58 + (i % 5) * 9)) % w);
+        final y = ((i * 83.0 + t * (62 + (i % 4) * 11)) % h);
+        canvas.drawCircle(Offset(x, y), (i % 3 == 0) ? 2.2 : 1.3, _fillPaint);
+      }
+    } else {
+      // Circuito Alpino: nevada suave en 2 planos
+      _fillPaint.color = Colors.white.withValues(alpha: 0.58);
+      for (int i = 0; i < 26; i++) {
+        final x = ((i * 137.0 + t * (16 + (i % 5) * 5)) % w);
+        final y = ((i * 89.0 + t * (38 + (i % 4) * 10)) % h);
+        canvas.drawCircle(Offset(x, y), (i % 3 == 0) ? 2.3 : 1.4, _fillPaint);
+      }
+    }
+  }
+
+  void _drawBoostSpeedLines(Canvas canvas, double w, double h, double t) {
+    final cx = w * 0.5;
+    final cy = h * 0.52;
+    final maxR = math.sqrt(cx * cx + cy * cy);
+    _strokePaint
+      ..strokeWidth = 2.0
+      ..color = const Color(0xFF67E8F9).withValues(alpha: 0.52);
+    for (int i = 0; i < 12; i++) {
+      final angle = (i / 12.0) * math.pi * 2 + (t * 0.8);
+      final pulse = 0.64 + 0.16 * math.sin(t * 18.0 + i * 1.7);
+      final x0 = cx + math.cos(angle) * (maxR * pulse);
+      final y0 = cy + math.sin(angle) * (maxR * pulse);
+      final x1 = cx + math.cos(angle) * (maxR * 1.05);
+      final y1 = cy + math.sin(angle) * (maxR * 1.05);
+      canvas.drawLine(Offset(x0, y0), Offset(x1, y1), _strokePaint);
     }
   }
 
@@ -982,6 +1337,8 @@ class _RoadSeg {
   final vm.Vector3 cAR;
   final vm.Vector3 cBR;
   final vm.Vector3 cBL;
+  final List<_Quad> specialQuads;
+  final List<_Quad> boostQuads;
 
   const _RoadSeg({
     required this.index,
@@ -999,6 +1356,8 @@ class _RoadSeg {
     required this.cAR,
     required this.cBR,
     required this.cBL,
+    required this.specialQuads,
+    required this.boostQuads,
   });
 }
 
@@ -1023,6 +1382,8 @@ class _StartGateData {
   final vm.Vector3 rightOuterTop;
   final vm.Vector3 bannerLeft;
   final vm.Vector3 bannerRight;
+  final vm.Vector3 upperLeft;
+  final vm.Vector3 upperRight;
   final List<_Quad> checkers;
 
   const _StartGateData({
@@ -1036,6 +1397,8 @@ class _StartGateData {
     required this.rightOuterTop,
     required this.bannerLeft,
     required this.bannerRight,
+    required this.upperLeft,
+    required this.upperRight,
     required this.checkers,
   });
 }
@@ -1044,11 +1407,13 @@ class _PropPlacement {
   final vm.Vector3 pos;
   final double yaw;
   final double scale;
+  final _PropKind kind;
 
   const _PropPlacement({
     required this.pos,
     required this.yaw,
     required this.scale,
+    required this.kind,
   });
 }
 

@@ -9,12 +9,45 @@ class TrackPoint {
   const TrackPoint(this.x, this.y, this.z);
 }
 
+/// Variante jugable y visual de cada circuito.
+enum TrackVariant { classic, mirror, turbo }
+
+extension TrackVariantX on TrackVariant {
+  String get label {
+    switch (this) {
+      case TrackVariant.classic:
+        return 'Clásico';
+      case TrackVariant.mirror:
+        return 'Espejo';
+      case TrackVariant.turbo:
+        return 'Turbo';
+    }
+  }
+
+  String get subtitle {
+    switch (this) {
+      case TrackVariant.classic:
+        return 'Trazado original del circuito';
+      case TrackVariant.mirror:
+        return 'Curvas invertidas horizontalmente';
+      case TrackVariant.turbo:
+        return 'Doble de pads Turbo y mayor velocidad';
+    }
+  }
+
+  bool get isMirrored => this == TrackVariant.mirror;
+  bool get isTurbo => this == TrackVariant.turbo;
+}
+
 /// Definición de uno de los 5 circuitos de Carreras de Trineos.
 class RaceTrack {
   final String id;
   final String name;
   final String subtitle;
+  final String surfaceTag;
   final double roadWidth;
+  final double grip;
+  final double topSpeedFactor;
   final Color skyTop;
   final Color skyBottom;
   final Color groundColor;
@@ -22,13 +55,21 @@ class RaceTrack {
   final Color kerbA;
   final Color kerbB;
   final Color propColor;
+  final Color surfaceAccentColor;
+  final Color gateBannerColor;
+  final Color gatePostColor;
+  final List<int> boostFractions;
+  final List<List<int>> specialZoneRanges;
   final List<TrackPoint> controlPoints;
 
   const RaceTrack({
     required this.id,
     required this.name,
     required this.subtitle,
+    required this.surfaceTag,
     required this.roadWidth,
+    required this.grip,
+    required this.topSpeedFactor,
     required this.skyTop,
     required this.skyBottom,
     required this.groundColor,
@@ -36,13 +77,23 @@ class RaceTrack {
     required this.kerbA,
     required this.kerbB,
     required this.propColor,
+    required this.surfaceAccentColor,
+    required this.gateBannerColor,
+    required this.gatePostColor,
+    required this.boostFractions,
+    required this.specialZoneRanges,
     required this.controlPoints,
   });
 
   /// Genera una spline cerrada suavizada (Catmull-Rom) para el render 3D y la IA.
-  List<TrackPoint> sampleClosedSpline({int segmentsPerSpan = 8}) {
+  /// Si [mirrored] es true, invierte el eje X para la variante Espejo.
+  List<TrackPoint> sampleClosedSpline({
+    int segmentsPerSpan = 8,
+    bool mirrored = false,
+  }) {
     final pts = controlPoints;
     final n = pts.length;
+    final xSign = mirrored ? -1.0 : 1.0;
     final out = <TrackPoint>[];
     for (int i = 0; i < n; i++) {
       final p0 = pts[(i - 1 + n) % n];
@@ -63,7 +114,7 @@ class RaceTrack {
         }
 
         out.add(TrackPoint(
-          interp(p0.x, p1.x, p2.x, p3.x),
+          interp(p0.x, p1.x, p2.x, p3.x) * xSign,
           interp(p0.y, p1.y, p2.y, p3.y),
           interp(p0.z, p1.z, p2.z, p3.z),
         ));
@@ -79,7 +130,10 @@ const List<RaceTrack> kRaceTracks = [
     id: 'alpine-loop',
     name: 'Circuito Alpino',
     subtitle: 'Curvas amplias entre nieve fresca',
+    surfaceTag: 'Nieve Compacta',
     roadWidth: 16,
+    grip: 1.0,
+    topSpeedFactor: 1.00,
     skyTop: Color(0xFF0E2A5C),
     skyBottom: Color(0xFF7EC8E3),
     groundColor: Color(0xFFDCEBF7),
@@ -87,6 +141,14 @@ const List<RaceTrack> kRaceTracks = [
     kerbA: Color(0xFFE63946),
     kerbB: Color(0xFFF8FAFC),
     propColor: Color(0xFF1E5631),
+    surfaceAccentColor: Color(0xFFEFF6FF),
+    gateBannerColor: Color(0xFFE63946),
+    gatePostColor: Color(0xFFF8FAFC),
+    boostFractions: [10, 36, 62, 86],
+    specialZoneRanges: [
+      [22, 34],
+      [68, 80],
+    ],
     controlPoints: [
       TrackPoint(0, 0, -90),
       TrackPoint(55, 0, -75),
@@ -102,7 +164,10 @@ const List<RaceTrack> kRaceTracks = [
     id: 'glacier-drift',
     name: 'Curvas del Glaciar',
     subtitle: 'Hielo cristalino y chicanes rápidas',
+    surfaceTag: 'Hielo Deslizante',
     roadWidth: 15,
+    grip: 0.70,
+    topSpeedFactor: 1.06,
     skyTop: Color(0xFF062C43),
     skyBottom: Color(0xFF5CE1E6),
     groundColor: Color(0xFFC8F0FA),
@@ -110,6 +175,14 @@ const List<RaceTrack> kRaceTracks = [
     kerbA: Color(0xFF38BDF8),
     kerbB: Color(0xFFFFFFFF),
     propColor: Color(0xFF0EA5E9),
+    surfaceAccentColor: Color(0xFF93E5FF),
+    gateBannerColor: Color(0xFF0EA5E9),
+    gatePostColor: Color(0xFFE0F2FE),
+    boostFractions: [14, 40, 66, 88],
+    specialZoneRanges: [
+      [18, 36],
+      [56, 74],
+    ],
     controlPoints: [
       TrackPoint(0, 0, -105),
       TrackPoint(70, 0, -85),
@@ -126,7 +199,10 @@ const List<RaceTrack> kRaceTracks = [
     id: 'aurora-ridge',
     name: 'Cresta Aurora',
     subtitle: 'Pista nocturna bajo luces boreales',
+    surfaceTag: 'Pista Boreal',
     roadWidth: 15.5,
+    grip: 0.94,
+    topSpeedFactor: 1.04,
     skyTop: Color(0xFF090C29),
     skyBottom: Color(0xFF1DB99C),
     groundColor: Color(0xFF1D3557),
@@ -134,6 +210,14 @@ const List<RaceTrack> kRaceTracks = [
     kerbA: Color(0xFF2DD4BF),
     kerbB: Color(0xFFA78BFA),
     propColor: Color(0xFF0F766E),
+    surfaceAccentColor: Color(0xFF2DD4BF),
+    gateBannerColor: Color(0xFF7C3AED),
+    gatePostColor: Color(0xFF2DD4BF),
+    boostFractions: [12, 34, 60, 84],
+    specialZoneRanges: [
+      [10, 28],
+      [52, 70],
+    ],
     controlPoints: [
       TrackPoint(0, 0, -98),
       TrackPoint(62, 0, -80),
@@ -150,7 +234,10 @@ const List<RaceTrack> kRaceTracks = [
     id: 'pine-canyon',
     name: 'Cañón de Pinos',
     subtitle: 'Rectas veloces y bosque nevado',
+    surfaceTag: 'Puente Madera',
     roadWidth: 16.5,
+    grip: 1.06,
+    topSpeedFactor: 1.05,
     skyTop: Color(0xFF1B3A4B),
     skyBottom: Color(0xFFB7E4C7),
     groundColor: Color(0xFF2D6A4F),
@@ -158,6 +245,14 @@ const List<RaceTrack> kRaceTracks = [
     kerbA: Color(0xFFF59E0B),
     kerbB: Color(0xFFF8FAFC),
     propColor: Color(0xFF1B4332),
+    surfaceAccentColor: Color(0xFF8B5A2B),
+    gateBannerColor: Color(0xFFF59E0B),
+    gatePostColor: Color(0xFF6B4226),
+    boostFractions: [8, 32, 58, 82],
+    specialZoneRanges: [
+      [20, 38],
+      [64, 80],
+    ],
     controlPoints: [
       TrackPoint(0, 0, -110),
       TrackPoint(42, 0, -102),
@@ -174,7 +269,10 @@ const List<RaceTrack> kRaceTracks = [
     id: 'frost-volcano',
     name: 'Cumbre Polar',
     subtitle: 'Desafío técnico al atardecer ártico',
+    surfaceTag: 'Basalto & Magma',
     roadWidth: 14.5,
+    grip: 0.88,
+    topSpeedFactor: 1.10,
     skyTop: Color(0xFF2B1055),
     skyBottom: Color(0xFFFF7B54),
     groundColor: Color(0xFF4A3B5C),
@@ -182,6 +280,14 @@ const List<RaceTrack> kRaceTracks = [
     kerbA: Color(0xFFFF6B35),
     kerbB: Color(0xFFFDE68A),
     propColor: Color(0xFF7F1D1D),
+    surfaceAccentColor: Color(0xFFFF5A1F),
+    gateBannerColor: Color(0xFFFF5A1F),
+    gatePostColor: Color(0xFF1F162B),
+    boostFractions: [10, 35, 62, 85],
+    specialZoneRanges: [
+      [14, 30],
+      [54, 72],
+    ],
     controlPoints: [
       TrackPoint(0, 0, -100),
       TrackPoint(78, 0, -88),

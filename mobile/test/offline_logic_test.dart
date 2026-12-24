@@ -1,4 +1,5 @@
 import 'package:carreras_trineos/engine3d/obj_parser.dart';
+import 'package:carreras_trineos/engine3d/race_physics.dart';
 import 'package:carreras_trineos/models/lap.dart';
 import 'package:carreras_trineos/models/racer.dart';
 import 'package:carreras_trineos/models/track.dart';
@@ -76,5 +77,35 @@ f 1 2 3 4
   test('formatLapMs formatea correctamente mm:ss.mmm', () {
     expect(formatLapMs(45320), '00:45.320');
     expect(formatLapMs(61005), '01:01.005');
+  });
+
+  test('variantes Espejo y Turbo alteran trazado y pads de aceleración', () {
+    final track = kRaceTracks.first;
+    final normalSpline = track.sampleClosedSpline(segmentsPerSpan: 6);
+    final mirroredSpline =
+        track.sampleClosedSpline(segmentsPerSpan: 6, mirrored: true);
+    expect(mirroredSpline.length, normalSpline.length);
+    for (int i = 0; i < normalSpline.length; i++) {
+      expect(mirroredSpline[i].x, closeTo(-normalSpline[i].x, 1e-6));
+      expect(mirroredSpline[i].z, closeTo(normalSpline[i].z, 1e-6));
+      expect(mirroredSpline[i].y, 0.0);
+    }
+
+    final simClassic = RaceSimulation(
+      track: track,
+      playerRacer: kRacers.first,
+      variant: TrackVariant.classic,
+    );
+    final simTurbo = RaceSimulation(
+      track: track,
+      playerRacer: kRacers.first,
+      variant: TrackVariant.turbo,
+    );
+    expect(simTurbo.boostIndices.length, greaterThan(simClassic.boostIndices.length));
+
+    simTurbo.triggerBoost(duration: 1.0);
+    expect(simTurbo.isBoosting, isTrue);
+    simTurbo.step(0.05, const Offset(0, -1));
+    expect(simTurbo.player.speed, greaterThan(2.0));
   });
 }
