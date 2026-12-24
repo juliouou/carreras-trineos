@@ -17,16 +17,28 @@ class _HudSnapshot {
   final int lapMs;
   final int speedKmh;
   final int progressPct;
+  final int rank;
   final bool running;
   final bool boosting;
+  final bool hasShield;
+  final PowerUpType? heldPowerUp;
+  final int countdownNumber;
+  final bool showGo;
+  final String? eventBanner;
   final int fps;
 
   const _HudSnapshot({
     required this.lapMs,
     required this.speedKmh,
     required this.progressPct,
+    required this.rank,
     required this.running,
     required this.boosting,
+    required this.hasShield,
+    required this.heldPowerUp,
+    required this.countdownNumber,
+    required this.showGo,
+    required this.eventBanner,
     required this.fps,
   });
 }
@@ -50,6 +62,8 @@ class RaceScreen extends StatefulWidget {
     required this.biomeProps,
     required this.biomeHeroes,
     required this.raceFlagMesh,
+    required this.itemBoxMesh,
+    required this.grandstandMesh,
     required this.airplaneMode,
     required this.onLapSaved,
   });
@@ -62,6 +76,8 @@ class RaceScreen extends StatefulWidget {
   final Map<String, SledMesh> biomeProps;
   final Map<String, SledMesh> biomeHeroes;
   final SledMesh? raceFlagMesh;
+  final SledMesh? itemBoxMesh;
+  final SledMesh? grandstandMesh;
   final bool airplaneMode;
   final Future<void> Function() onLapSaved;
 
@@ -80,13 +96,20 @@ class _RaceScreenState extends State<RaceScreen>
       lapMs: 0,
       speedKmh: 0,
       progressPct: 0,
+      rank: 6,
       running: false,
       boosting: false,
+      hasShield: false,
+      heldPowerUp: null,
+      countdownNumber: 0,
+      showGo: false,
+      eventBanner: null,
       fps: 60,
     ),
   );
 
   TrackVariant _variant = TrackVariant.classic;
+  int _lastSavedLapCount = 0;
   Duration _lastElapsed = Duration.zero;
   double _hudAccum = 0.0;
   int _fpsFrames = 0;
@@ -106,6 +129,23 @@ class _RaceScreenState extends State<RaceScreen>
     _ticker = createTicker(_onTick)..start();
   }
 
+  _HudSnapshot _buildSnapshot() {
+    return _HudSnapshot(
+      lapMs: _sim.currentLapMs,
+      speedKmh: (_sim.player.speed.abs() * 3.8).round(),
+      progressPct: _sim.progressPercent,
+      rank: _sim.playerRank,
+      running: _sim.running,
+      boosting: _sim.isBoosting,
+      hasShield: _sim.hasShield,
+      heldPowerUp: _sim.heldPowerUp,
+      countdownNumber: _sim.countdownNumber,
+      showGo: _sim.showGoBanner,
+      eventBanner: _sim.eventBanner,
+      fps: _currentFps,
+    );
+  }
+
   void _onTick(Duration elapsed) {
     final dt = _lastElapsed == Duration.zero
         ? 0.016
@@ -114,6 +154,16 @@ class _RaceScreenState extends State<RaceScreen>
 
     _sim.step(dt, _mergedInput());
     _sceneTick.tick();
+
+    // Auto-guardar vuelta en SQLite al cruzar meta después de completar un giro real
+    if (_sim.completedLaps > _lastSavedLapCount &&
+        _sim.lastCompletedLapMs != null) {
+      _lastSavedLapCount = _sim.completedLaps;
+      _saveLapToLocalSqlite(
+        _sim.lastCompletedLapMs!,
+        label: 'Vuelta #$_lastSavedLapCount',
+      );
+    }
 
     // Actualizar FPS y texto HUD cada ~66 ms (~15 Hz) para evitar rebuilds innecesarios
     _fpsFrames += 1;
@@ -127,14 +177,7 @@ class _RaceScreenState extends State<RaceScreen>
     _hudAccum += dt;
     if (_hudAccum >= 0.066) {
       _hudAccum = 0.0;
-      _hud.value = _HudSnapshot(
-        lapMs: _sim.currentLapMs,
-        speedKmh: (_sim.player.speed.abs() * 3.8).round(),
-        progressPct: _sim.progressPercent,
-        running: _sim.running,
-        boosting: _sim.isBoosting,
-        fps: _currentFps,
-      );
+      _hud.value = _buildSnapshot();
     }
   }
 
@@ -143,40 +186,36 @@ class _RaceScreenState extends State<RaceScreen>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.selectedTrack.id != widget.selectedTrack.id ||
         oldWidget.selectedRacer.id != widget.selectedRacer.id) {
+      _lastSavedLapCount = 0;
       _sim.reset(
         track: widget.selectedTrack,
         playerRacer: widget.selectedRacer,
         variant: _variant,
       );
-      _hud.value = _HudSnapshot(
-        lapMs: 0,
-        speedKmh: 0,
-        progressPct: 0,
-        running: false,
-        boosting: false,
-        fps: _currentFps,
-      );
+      _hud.value = _buildSnapshot();
       _sceneTick.tick();
     }
   }
 
   void _onVariantChanged(TrackVariant next) {
     if (_variant == next) return;
+    _lastSavedLapCount = 0;
     setState(() => _variant = next);
     _sim.reset(
       track: widget.selectedTrack,
       playerRacer: widget.selectedRacer,
       variant: next,
     );
-    _hud.value = _HudSnapshot(
-      lapMs: 0,
-      speedKmh: 0,
-      progressPct: 0,
-      running: false,
-      boosting: false,
-      fps: _currentFps,
-    );
+    _hud.value = _buildSnapshot();
     _sceneTick.tick();
+  }
+
+  void _useHeldPowerUp() {
+    if (_sim.usePowerUp()) {
+      _hud.value = _buildSnapshot();
+      _sceneTick.tick();
+    }
+    _focusNode.requestFocus();
   }
 
   @override
@@ -244,29 +283,16 @@ class _RaceScreenState extends State<RaceScreen>
   }
 
   Future<void> _onMainButtonPressed() async {
-    if (!_sim.running) {
-      _sim.startRace();
-      _hud.value = _HudSnapshot(
-        lapMs: 0,
-        speedKmh: (_sim.player.speed.abs() * 3.8).round(),
-        progressPct: _sim.progressPercent,
-        running: true,
-        boosting: _sim.isBoosting,
-        fps: _currentFps,
-      );
+    if (!_sim.running && !_sim.isCountingDown) {
+      _sim.startRace(withCountdown: true);
+      _hud.value = _buildSnapshot();
       _focusNode.requestFocus();
       return;
     }
+    if (_sim.isCountingDown) return;
     final measuredMs = _sim.currentLapMs;
-    _sim.startRace();
-    _hud.value = _HudSnapshot(
-      lapMs: 0,
-      speedKmh: 0,
-      progressPct: 0,
-      running: true,
-      boosting: false,
-      fps: _currentFps,
-    );
+    _sim.startRace(withCountdown: false);
+    _hud.value = _buildSnapshot();
     await _saveLapToLocalSqlite(measuredMs, label: 'Vuelta cronometrada');
   }
 
@@ -351,6 +377,9 @@ class _RaceScreenState extends State<RaceScreen>
       onKeyEvent: (event) {
         if (event is KeyDownEvent) {
           _pressedKeys.add(event.logicalKey);
+          if (event.logicalKey == LogicalKeyboardKey.space) {
+            _useHeldPowerUp();
+          }
         } else if (event is KeyUpEvent) {
           _pressedKeys.remove(event.logicalKey);
         }
@@ -380,6 +409,8 @@ class _RaceScreenState extends State<RaceScreen>
                         biomeProps: widget.biomeProps,
                         biomeHeroes: widget.biomeHeroes,
                         raceFlagMesh: widget.raceFlagMesh,
+                        itemBoxMesh: widget.itemBoxMesh,
+                        grandstandMesh: widget.grandstandMesh,
                         repaint: _sceneTick,
                       ),
                     ),
@@ -465,14 +496,62 @@ class _RaceScreenState extends State<RaceScreen>
                               ],
                             ),
                             const SizedBox(height: 4),
-                            Text(
-                              formatLapMs(snap.lapMs),
-                              style: const TextStyle(
-                                color: Color(0xFF38BDF8),
-                                fontWeight: FontWeight.w800,
-                                fontSize: 24,
-                                fontFeatures: [FontFeature.tabularFigures()],
-                              ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: snap.rank == 1
+                                        ? const Color(0xFFFACC15)
+                                        : (snap.rank == 2
+                                            ? const Color(0xFFE2E8F0)
+                                            : (snap.rank == 3
+                                                ? const Color(0xFFF97316)
+                                                : Colors.white24)),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    '${snap.rank}º / 6',
+                                    style: TextStyle(
+                                      color: snap.rank <= 3
+                                          ? const Color(0xFF020617)
+                                          : Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  formatLapMs(snap.lapMs),
+                                  style: const TextStyle(
+                                    color: Color(0xFF38BDF8),
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 24,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                                if (snap.hasShield) ...[
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF2DD4BF).withValues(alpha: 0.85),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: const Text(
+                                      '🛡️ ESCUDO',
+                                      style: TextStyle(
+                                        color: Color(0xFF020617),
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                             Text(
                               '${snap.speedKmh} km/h  •  Avance ${snap.progressPct}%  •  #${widget.selectedRacer.number}  •  ${snap.fps} FPS',
@@ -512,6 +591,74 @@ class _RaceScreenState extends State<RaceScreen>
                     ],
                   ),
                 ),
+                // Semáforo 3-2-1-¡YA! y Banner flotante de eventos
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: ValueListenableBuilder<_HudSnapshot>(
+                      valueListenable: _hud,
+                      builder: (context, snap, _) {
+                        return Stack(
+                          children: [
+                            if (snap.countdownNumber > 0 || snap.showGo)
+                              Center(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.62),
+                                    borderRadius: BorderRadius.circular(22),
+                                    border: Border.all(
+                                      color: snap.showGo
+                                          ? const Color(0xFF34D399)
+                                          : (snap.countdownNumber == 1
+                                              ? const Color(0xFFFACC15)
+                                              : const Color(0xFFF87171)),
+                                      width: 2.5,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    snap.showGo ? '¡YA!' : '${snap.countdownNumber}',
+                                    style: TextStyle(
+                                      color: snap.showGo
+                                          ? const Color(0xFF34D399)
+                                          : (snap.countdownNumber == 1
+                                              ? const Color(0xFFFACC15)
+                                              : Colors.white),
+                                      fontSize: 54,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (snap.eventBanner != null)
+                              Positioned(
+                                top: 14,
+                                left: 0,
+                                right: 0,
+                                child: Center(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF0F172A).withValues(alpha: 0.88),
+                                      borderRadius: BorderRadius.circular(18),
+                                      border: Border.all(color: const Color(0xFF38BDF8)),
+                                    ),
+                                    child: Text(
+                                      snap.eventBanner!,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 12.5,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
                 // Botones de acción (inferior derecha)
                 Positioned(
                   right: 16,
@@ -520,6 +667,48 @@ class _RaceScreenState extends State<RaceScreen>
                     crossAxisAlignment: CrossAxisAlignment.end,
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      // Slot táctil de Power-Up (Espacio)
+                      ValueListenableBuilder<_HudSnapshot>(
+                        valueListenable: _hud,
+                        builder: (context, snap, _) {
+                          final item = snap.heldPowerUp;
+                          return FilledButton.icon(
+                            onPressed: item == null ? null : _useHeldPowerUp,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: item != null
+                                  ? item.color
+                                  : Colors.black.withValues(alpha: 0.55),
+                              disabledBackgroundColor:
+                                  Colors.black.withValues(alpha: 0.48),
+                              disabledForegroundColor: Colors.white54,
+                              foregroundColor: const Color(0xFF020617),
+                              side: BorderSide(
+                                color: item != null
+                                    ? Colors.white
+                                    : Colors.white24,
+                                width: item != null ? 1.8 : 1.0,
+                              ),
+                            ),
+                            icon: Icon(
+                              item == PowerUpType.nitro
+                                  ? Icons.local_fire_department
+                                  : (item == PowerUpType.snowball
+                                      ? Icons.ac_unit
+                                      : (item == PowerUpType.shield
+                                          ? Icons.shield
+                                          : Icons.help_outline)),
+                              size: 18,
+                            ),
+                            label: Text(
+                              item != null
+                                  ? '${item.shortLabel} [Espacio]'
+                                  : 'Caja ? vacía',
+                              style: const TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 8),
                       FilledButton.tonalIcon(
                         onPressed: _openDemoQuickMenu,
                         style: FilledButton.styleFrom(
@@ -548,9 +737,11 @@ class _RaceScreenState extends State<RaceScreen>
                                 snap.running ? Icons.flag : Icons.play_arrow,
                               ),
                               label: Text(
-                                snap.running
-                                    ? 'Registrar vuelta'
-                                    : 'Iniciar / Registrar vuelta',
+                                snap.countdownNumber > 0
+                                    ? 'Preparado...'
+                                    : (snap.running
+                                        ? 'Registrar vuelta'
+                                        : 'Iniciar / Registrar vuelta'),
                                 style: const TextStyle(fontWeight: FontWeight.bold),
                               ),
                             ),

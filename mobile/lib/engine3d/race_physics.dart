@@ -5,6 +5,84 @@ import 'package:flutter/material.dart';
 import '../models/racer.dart';
 import '../models/track.dart';
 
+/// Tipos de Power-Up coleccionables en las cajas `?` 3D de Blender.
+enum PowerUpType { nitro, snowball, shield }
+
+extension PowerUpTypeX on PowerUpType {
+  String get label {
+    switch (this) {
+      case PowerUpType.nitro:
+        return 'NITRO POLAR';
+      case PowerUpType.snowball:
+        return 'BOLA DE NIEVE';
+      case PowerUpType.shield:
+        return 'ESCUDO HIELO';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case PowerUpType.nitro:
+        return '⚡ Nitro';
+      case PowerUpType.snowball:
+        return '❄️ Bola';
+      case PowerUpType.shield:
+        return '🛡️ Escudo';
+    }
+  }
+
+  Color get color {
+    switch (this) {
+      case PowerUpType.nitro:
+        return const Color(0xFFF59E0B);
+      case PowerUpType.snowball:
+        return const Color(0xFF38BDF8);
+      case PowerUpType.shield:
+        return const Color(0xFF2DD4BF);
+    }
+  }
+}
+
+/// Estado de una caja `?` flotante sobre la pista.
+class ItemBoxState {
+  final int id;
+  final int segIndex;
+  final double x;
+  final double z;
+  double respawnTimer;
+
+  ItemBoxState({
+    required this.id,
+    required this.segIndex,
+    required this.x,
+    required this.z,
+    this.respawnTimer = 0.0,
+  });
+
+  bool get isActive => respawnTimer <= 0.0;
+}
+
+/// Proyectil 3D lanzado por el power-up Bola de Nieve.
+class ProjectileState {
+  double x;
+  double y;
+  double z;
+  final double vx;
+  final double vz;
+  double life;
+
+  ProjectileState({
+    required this.x,
+    required this.y,
+    required this.z,
+    required this.vx,
+    required this.vz,
+    this.life = 3.2,
+  });
+
+  bool get isAlive => life > 0.0;
+}
+
 /// Estado dinámico de un competidor en la escena 3D.
 class KartState {
   final RacerProfile racer;
@@ -15,8 +93,12 @@ class KartState {
   double heading; // radianes; 0 apunta hacia +Z
   double speed;
   double bankAngle; // inclinación lateral al girar
-  double boostTimer; // segundos restantes de turbo por pad
+  double boostTimer; // segundos restantes de turbo por pad o Nitro
   double lateralDrift; // derrape lateral en hielo/curvas
+  double shieldTimer; // segundos restantes de Escudo de Hielo
+  double stunTimer; // penalización breve al ser golpeado por Bola de Nieve
+  double hitFlashTimer; // micro-sacudida visual al colisionar
+  double lapProgressTotal; // avance acumulado para ranking 1º..6º
   double aiProgress; // índice flotante a lo largo de la spline cerrada
   double aiSpeed;
   double aiLaneOffset;
@@ -32,6 +114,10 @@ class KartState {
     this.bankAngle = 0,
     this.boostTimer = 0,
     this.lateralDrift = 0,
+    this.shieldTimer = 0,
+    this.stunTimer = 0,
+    this.hitFlashTimer = 0,
+    this.lapProgressTotal = 0,
     this.aiProgress = 0,
     this.aiSpeed = 0,
     this.aiLaneOffset = 0,
@@ -48,12 +134,22 @@ class RaceSimulation {
   late KartState player;
   Set<int> _boostIndices = const {};
   Set<int> _specialIndices = const {};
+  List<ItemBoxState> itemBoxes = [];
+  List<ProjectileState> projectiles = [];
+  PowerUpType? heldPowerUp;
 
   bool running = false;
   int currentLapMs = 0;
   int completedLaps = 0;
+  int? lastCompletedLapMs;
+  double countdownTimer = 0.0;
+  double goBannerTimer = 0.0;
+  String? eventBanner;
+  double eventBannerTimer = 0.0;
   int _lastNearestIndex = 0;
   bool _passedMidpoint = false;
+  bool _heldThrottleInGo = false;
+  int _powerUpCycle = 0;
 
   RaceSimulation({
     required this.track,
@@ -64,9 +160,30 @@ class RaceSimulation {
   }
 
   bool get isBoosting => player.boostTimer > 0.05;
+  bool get hasShield => player.shieldTimer > 0.05;
+  bool get isCountingDown => countdownTimer > 0.0;
+  int get countdownNumber =>
+      countdownTimer <= 0.0 ? 0 : (countdownTimer / 0.8).ceil().clamp(1, 3);
+  bool get showGoBanner => goBannerTimer > 0.0;
   bool get isOnSpecialZone => _specialIndices.contains(_lastNearestIndex);
   Set<int> get boostIndices => _boostIndices;
   Set<int> get specialIndices => _specialIndices;
+
+  /// Posición en vivo del jugador contra los 5 rivales IA (1..6).
+  int get playerRank {
+    int ahead = 0;
+    final pProg = player.lapProgressTotal;
+    for (final k in karts) {
+      if (k.isPlayer) continue;
+      if (k.lapProgressTotal > pProg) ahead++;
+    }
+    return ahead + 1;
+  }
+
+  void showEvent(String text, {double duration = 1.8}) {
+    eventBanner = text;
+    eventBannerTimer = duration;
+  }
 
   void reset({
     RaceTrack? track,
@@ -107,6 +224,39 @@ class RaceSimulation {
     }
     _specialIndices = special;
 
+    // Colocar filas de cajas `?` a lo largo de la pista (primera fila visible tras la salida)
+    itemBoxes = [];
+    int boxId = 0;
+    const rowFractions = [6, 30, 56, 80];
+    for (final pct in rowFractions) {
+      final idx = ((pct / 100.0) * n).round() % n;
+      final a = spline[idx];
+      final b = spline[(idx + 1) % n];
+      final tx = b.x - a.x;
+      final tz = b.z - a.z;
+      final len = math.max(math.sqrt(tx * tx + tz * tz), 1e-4);
+      final nx = -tz / len;
+      final nz = tx / len;
+      final lanes = pct == 6 ? const [-3.6, 0.0, 3.6] : const [-3.2, 3.2];
+      for (final lane in lanes) {
+        itemBoxes.add(ItemBoxState(
+          id: boxId++,
+          segIndex: idx,
+          x: a.x + nx * lane,
+          z: a.z + nz * lane,
+        ));
+      }
+    }
+
+    projectiles = [];
+    heldPowerUp = null;
+    countdownTimer = 0.0;
+    goBannerTimer = 0.0;
+    eventBanner = null;
+    eventBannerTimer = 0.0;
+    lastCompletedLapMs = null;
+    _heldThrottleInGo = false;
+
     final p0 = spline[0];
     final p1 = spline[1];
     final startHeading = math.atan2(p1.x - p0.x, p1.z - p0.z);
@@ -134,6 +284,7 @@ class RaceSimulation {
         z: pos.z,
         heading: pos.heading,
         aiProgress: progress,
+        lapProgressTotal: progress,
         aiSpeed: (13.0 + (i % 3) * 1.6) * (this.variant.isTurbo ? 1.12 : 1.0),
         aiLaneOffset: lane,
       ));
@@ -145,24 +296,127 @@ class RaceSimulation {
     _passedMidpoint = false;
   }
 
-  void startRace() {
-    running = true;
+  /// Inicia la carrera; con `withCountdown: true` activa el semáforo 3-2-1-¡YA!.
+  void startRace({bool withCountdown = false}) {
     currentLapMs = 0;
     _passedMidpoint = false;
+    _heldThrottleInGo = false;
+    if (withCountdown) {
+      running = false;
+      countdownTimer = 2.4;
+      goBannerTimer = 0.0;
+      showEvent('Acelera en 1 para Salida Turbo', duration: 2.3);
+    } else {
+      countdownTimer = 0.0;
+      running = true;
+      goBannerTimer = 0.7;
+    }
   }
 
   void stopRace() {
     running = false;
+    countdownTimer = 0.0;
   }
 
-  /// Activa manualmente un boost (útil en tests y pads Turbo).
+  /// Activa manualmente un boost (útil en tests, pads Turbo y Nitro).
   void triggerBoost({double duration = 1.45}) {
     player.boostTimer = math.max(player.boostTimer, duration);
+  }
+
+  /// Consume el power-up actual del jugador (Nitro, Bola de Nieve o Escudo).
+  bool usePowerUp() {
+    final item = heldPowerUp;
+    if (item == null) return false;
+    heldPowerUp = null;
+    switch (item) {
+      case PowerUpType.nitro:
+        triggerBoost(duration: 2.15);
+        showEvent('⚡ ¡NITRO POLAR!', duration: 1.8);
+        break;
+      case PowerUpType.snowball:
+        const projSpeed = 76.0;
+        final sinH = math.sin(player.heading);
+        final cosH = math.cos(player.heading);
+        projectiles.add(ProjectileState(
+          x: player.x + sinH * 2.4,
+          y: 0.75,
+          z: player.z + cosH * 2.4,
+          vx: sinH * projSpeed,
+          vz: cosH * projSpeed,
+        ));
+        showEvent('❄️ ¡BOLA DE NIEVE!', duration: 1.5);
+        break;
+      case PowerUpType.shield:
+        player.shieldTimer = 5.5;
+        showEvent('🛡️ ¡ESCUDO DE HIELO!', duration: 1.8);
+        break;
+    }
+    return true;
+  }
+
+  PowerUpType _nextPowerUp() {
+    // Alterna con ligero sesgo a Nitro/Bola si va atrás, Escudo/Nitro si lidera
+    const order = [
+      PowerUpType.nitro,
+      PowerUpType.snowball,
+      PowerUpType.shield,
+    ];
+    final rank = playerRank;
+    if (rank >= 4 && _powerUpCycle.isEven) {
+      _powerUpCycle++;
+      return PowerUpType.nitro;
+    }
+    final picked = order[_powerUpCycle % order.length];
+    _powerUpCycle++;
+    return picked;
   }
 
   /// Avanza la simulación usando el vector normalizado del joystick (`dx` giro, `dy` acelerar).
   void step(double dt, Offset joystickInput) {
     final safeDt = dt.clamp(0.0, 0.05);
+
+    if (eventBannerTimer > 0.0) {
+      eventBannerTimer = math.max(0.0, eventBannerTimer - safeDt);
+      if (eventBannerTimer == 0.0) eventBanner = null;
+    }
+    if (goBannerTimer > 0.0) {
+      goBannerTimer = math.max(0.0, goBannerTimer - safeDt);
+    }
+    if (player.shieldTimer > 0.0) {
+      player.shieldTimer = math.max(0.0, player.shieldTimer - safeDt);
+    }
+    if (player.hitFlashTimer > 0.0) {
+      player.hitFlashTimer = math.max(0.0, player.hitFlashTimer - safeDt);
+    }
+
+    // Respawn de cajas `?`
+    for (final box in itemBoxes) {
+      if (box.respawnTimer > 0.0) {
+        box.respawnTimer = math.max(0.0, box.respawnTimer - safeDt);
+      }
+    }
+
+    final throttle = (-joystickInput.dy).clamp(-1.0, 1.0);
+    final steer = joystickInput.dx.clamp(-1.0, 1.0);
+
+    // Semáforo 3-2-1-¡YA!
+    if (countdownTimer > 0.0) {
+      if (countdownTimer <= 0.85 && throttle > 0.35) {
+        _heldThrottleInGo = true;
+      }
+      countdownTimer = math.max(0.0, countdownTimer - safeDt);
+      if (countdownTimer == 0.0) {
+        running = true;
+        goBannerTimer = 0.9;
+        if (_heldThrottleInGo) {
+          triggerBoost(duration: 1.35);
+          showEvent('⚡ ¡SALIDA TURBO!', duration: 2.0);
+        } else {
+          showEvent('🏁 ¡ARRANCA LA CARRERA!', duration: 1.5);
+        }
+      }
+      return;
+    }
 
     if (!running && joystickInput.distance > 0.15) {
       running = true;
@@ -171,11 +425,6 @@ class RaceSimulation {
     if (running) {
       currentLapMs += (safeDt * 1000).round();
     }
-
-    // Física estilo Mario Kart controlada por joystick:
-    // dy < 0 (hacia arriba) acelera hacia adelante; dy > 0 frena/reversa.
-    final throttle = (-joystickInput.dy).clamp(-1.0, 1.0);
-    final steer = joystickInput.dx.clamp(-1.0, 1.0);
 
     final onIceZone =
         track.id == 'glacier-drift' && _specialIndices.contains(_lastNearestIndex);
@@ -221,6 +470,7 @@ class RaceSimulation {
     final nearest = _findNearestPoint(player.x, player.z);
     _lastNearestIndex = nearest.index;
     player.y += (nearest.point.y - player.y) * math.min(1.0, safeDt * 8.0);
+    player.lapProgressTotal = completedLaps * spline.length + _lastNearestIndex.toDouble();
 
     // Detectar activación de Boost Pad en la pista
     if (_boostIndices.contains(nearest.index) &&
@@ -228,6 +478,49 @@ class RaceSimulation {
       triggerBoost();
     }
 
+    // Recoger cajas `?` de Power-Ups
+    for (final box in itemBoxes) {
+      if (!box.isActive) continue;
+      final dx = box.x - player.x;
+      final dz = box.z - player.z;
+      if (dx * dx + dz * dz < 2.35 * 2.35) {
+        box.respawnTimer = 6.5;
+        if (heldPowerUp == null) {
+          heldPowerUp = _nextPowerUp();
+          showEvent('🎁 ${heldPowerUp!.label}', duration: 1.9);
+        } else {
+          // Si ya lleva ítem, da un mini turbo extra
+          triggerBoost(duration: 0.75);
+          showEvent('⚡ ¡MINI TURBO!', duration: 1.2);
+        }
+      }
+    }
+
+    // Actualizar proyectiles Bola de Nieve y detectar impacto contra rivales IA
+    for (int i = projectiles.length - 1; i >= 0; i--) {
+      final pr = projectiles[i];
+      pr.x += pr.vx * safeDt;
+      pr.z += pr.vz * safeDt;
+      pr.life -= safeDt;
+      bool hit = false;
+      for (final k in karts) {
+        if (k.isPlayer) continue;
+        final dx = k.x - pr.x;
+        final dz = k.z - pr.z;
+        if (dx * dx + dz * dz < 2.5 * 2.5) {
+          k.stunTimer = 1.9;
+          k.hitFlashTimer = 0.5;
+          showEvent('❄️ ¡IMPACTO A #${k.racer.number}!', duration: 1.8);
+          hit = true;
+          break;
+        }
+      }
+      if (hit || !pr.isAlive) {
+        projectiles.removeAt(i);
+      }
+    }
+
+    // Límites de pista (el Escudo de Hielo evita perder velocidad)
     final maxAllowedDist = track.roadWidth * 0.85;
     if (nearest.distance > maxAllowedDist) {
       final pull = (nearest.distance - maxAllowedDist) * 0.45;
@@ -236,30 +529,60 @@ class RaceSimulation {
       final len = math.max(nearest.distance, 1e-4);
       player.x += (dx / len) * pull;
       player.z += (dz / len) * pull;
-      player.speed *= 0.96;
+      if (!hasShield) {
+        player.speed *= 0.96;
+      }
     }
 
-    // Seguimiento de checkpoints para detectar vueltas reales si el jugador recorre la pista
+    // Seguimiento de checkpoints para detectar vueltas reales al cruzar meta
     final half = spline.length ~/ 2;
     if (running && (_lastNearestIndex > half - 6 && _lastNearestIndex < half + 6)) {
       _passedMidpoint = true;
     }
     if (running && _passedMidpoint && _lastNearestIndex < 4) {
       completedLaps += 1;
+      lastCompletedLapMs = currentLapMs;
+      currentLapMs = 0;
       _passedMidpoint = false;
+      showEvent('🏁 ¡VUELTA #$completedLaps COMPLETADA!', duration: 2.2);
     }
 
-    // Avanzar los 5 trineos rivales con IA cuando la carrera esté en marcha
+    // Avanzar los 5 trineos rivales con IA + colisiones suaves con el jugador
     if (running) {
       for (final k in karts) {
         if (k.isPlayer) continue;
-        k.aiProgress = (k.aiProgress + k.aiSpeed * safeDt) % spline.length;
+        if (k.hitFlashTimer > 0.0) {
+          k.hitFlashTimer = math.max(0.0, k.hitFlashTimer - safeDt);
+        }
+        double aiFactor = 1.0;
+        if (k.stunTimer > 0.0) {
+          k.stunTimer = math.max(0.0, k.stunTimer - safeDt);
+          aiFactor = 0.25;
+        }
+        final deltaProg = k.aiSpeed * aiFactor * safeDt;
+        k.aiProgress = (k.aiProgress + deltaProg) % spline.length;
+        k.lapProgressTotal += deltaProg;
         final sample = _sampleAt(k.aiProgress, k.aiLaneOffset);
         k.x = sample.x;
         k.y = sample.y;
         k.z = sample.z;
         k.heading = sample.heading;
-        k.speed = k.aiSpeed * 2.8;
+        k.speed = k.aiSpeed * aiFactor * 2.8;
+
+        // Colisión suave entre jugador y rival
+        final dx = player.x - k.x;
+        final dz = player.z - k.z;
+        final dSq = dx * dx + dz * dz;
+        if (dSq > 1e-4 && dSq < 2.15 * 2.15) {
+          final dist = math.sqrt(dSq);
+          final push = (2.15 - dist) * 0.55;
+          player.x += (dx / dist) * push;
+          player.z += (dz / dist) * push;
+          if (!hasShield && player.hitFlashTimer <= 0.0) {
+            player.speed *= 0.90;
+            player.hitFlashTimer = 0.30;
+          }
+        }
       }
     }
   }

@@ -108,4 +108,38 @@ f 1 2 3 4
     simTurbo.step(0.05, const Offset(0, -1));
     expect(simTurbo.player.speed, greaterThan(2.0));
   });
+
+  test('power-ups, semáforo 3-2-1-¡YA! y ranking en vivo funcionan', () {
+    final sim = RaceSimulation(
+      track: kRaceTracks.first,
+      playerRacer: kRacers.first,
+    );
+    expect(sim.itemBoxes.isNotEmpty, isTrue);
+    expect(sim.playerRank, inInclusiveRange(1, 6));
+
+    // Semáforo 3-2-1 con Salida Turbo al acelerar en 1
+    sim.startRace(withCountdown: true);
+    expect(sim.isCountingDown, isTrue);
+    expect(sim.countdownNumber, 3);
+    for (int i = 0; i < 60; i++) {
+      sim.step(0.05, i > 30 ? const Offset(0, -1) : Offset.zero);
+    }
+    expect(sim.isCountingDown, isFalse);
+    expect(sim.running, isTrue);
+    expect(sim.isBoosting, isTrue);
+
+    // Usar los 3 power-ups
+    sim.heldPowerUp = PowerUpType.snowball;
+    expect(sim.usePowerUp(), isTrue);
+    expect(sim.projectiles.length, 1);
+
+    sim.heldPowerUp = PowerUpType.shield;
+    expect(sim.usePowerUp(), isTrue);
+    expect(sim.hasShield, isTrue);
+
+    sim.heldPowerUp = PowerUpType.nitro;
+    expect(sim.usePowerUp(), isTrue);
+    expect(sim.isBoosting, isTrue);
+    expect(sim.usePowerUp(), isFalse);
+  });
 }

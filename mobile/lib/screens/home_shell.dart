@@ -28,6 +28,8 @@ class _HomeShellState extends State<HomeShell> {
   Map<String, SledMesh> _biomeProps = const {};
   Map<String, SledMesh> _biomeHeroes = const {};
   SledMesh? _raceFlagMesh;
+  SledMesh? _itemBoxMesh;
+  SledMesh? _grandstandMesh;
   int _pendingCount = 0;
   int _refreshTick = 0;
 
@@ -45,18 +47,22 @@ class _HomeShellState extends State<HomeShell> {
       _sledMesh = mesh;
     });
 
-    // Cargar los props secundarios, Hero Landmarks y bandera racing en paralelo sin bloquear la UI.
+    // Cargar los props secundarios, Hero Landmarks, bandera, cajas ? y gradas en paralelo.
     try {
       final results = await Future.wait<Object?>([
         SledMesh.loadBiomeProps(),
         SledMesh.loadBiomeHeroes(),
         SledMesh.loadRaceFlag(),
+        SledMesh.loadItemBox(),
+        SledMesh.loadGrandstand(),
       ]);
       if (!mounted) return;
       setState(() {
         _biomeProps = results[0] as Map<String, SledMesh>;
         _biomeHeroes = results[1] as Map<String, SledMesh>;
         _raceFlagMesh = results[2] as SledMesh?;
+        _itemBoxMesh = results[3] as SledMesh?;
+        _grandstandMesh = results[4] as SledMesh?;
       });
     } catch (_) {}
 
@@ -185,6 +191,8 @@ class _HomeShellState extends State<HomeShell> {
             biomeProps: _biomeProps,
             biomeHeroes: _biomeHeroes,
             raceFlagMesh: _raceFlagMesh,
+            itemBoxMesh: _itemBoxMesh,
+            grandstandMesh: _grandstandMesh,
             airplaneMode: offline,
             onLapSaved: _refreshPendingCounter,
           ),

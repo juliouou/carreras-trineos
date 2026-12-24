@@ -34,6 +34,8 @@ class SledMesh {
   static Map<String, SledMesh>? _cachedProps;
   static Map<String, SledMesh>? _cachedHeroes;
   static SledMesh? _cachedFlag;
+  static SledMesh? _cachedItemBox;
+  static SledMesh? _cachedGrandstand;
 
   /// Carga y cachea los 5 props de escenario generados por Blender para cada bioma.
   static Future<Map<String, SledMesh>> loadBiomeProps() async {
@@ -100,6 +102,67 @@ class SledMesh {
       return null;
     }
     return _cachedFlag;
+  }
+
+  /// Carga y cachea la caja de power-up `?` de Blender (con respaldo procedural dorado).
+  static Future<SledMesh> loadItemBox() async {
+    if (_cachedItemBox != null) return _cachedItemBox!;
+    try {
+      final raw = await rootBundle.loadString('assets/models/prop_item_box.obj');
+      final parsed = parseObj(raw);
+      _cachedItemBox = parsed.faces.isNotEmpty ? parsed : _itemBoxFallback();
+    } catch (_) {
+      _cachedItemBox = _itemBoxFallback();
+    }
+    return _cachedItemBox!;
+  }
+
+  /// Carga y cachea la grada de espectadores low-poly de Blender para la salida.
+  static Future<SledMesh?> loadGrandstand() async {
+    if (_cachedGrandstand != null) return _cachedGrandstand;
+    try {
+      final raw = await rootBundle.loadString('assets/models/prop_grandstand.obj');
+      final parsed = parseObj(raw);
+      if (parsed.faces.isNotEmpty) {
+        _cachedGrandstand = parsed;
+      }
+    } catch (_) {
+      return null;
+    }
+    return _cachedGrandstand;
+  }
+
+  static SledMesh _itemBoxFallback() {
+    final v = <Vector3>[
+      Vector3(-0.6, 0.1, -0.6),
+      Vector3(0.6, 0.1, -0.6),
+      Vector3(0.6, 1.3, -0.6),
+      Vector3(-0.6, 1.3, -0.6),
+      Vector3(-0.6, 0.1, 0.6),
+      Vector3(0.6, 0.1, 0.6),
+      Vector3(0.6, 1.3, 0.6),
+      Vector3(-0.6, 1.3, 0.6),
+    ];
+    final f = <MeshFace>[];
+    const quads = [
+      [0, 1, 2, 3],
+      [5, 4, 7, 6],
+      [4, 0, 3, 7],
+      [1, 5, 6, 2],
+      [3, 2, 6, 7],
+      [4, 5, 1, 0],
+    ];
+    for (final q in quads) {
+      final a = q[0];
+      final b = q[1];
+      final c = q[2];
+      final d = q[3];
+      final n = (v[b] - v[a]).cross(v[c] - v[a]);
+      if (n.length2 > 1e-9) n.normalize();
+      f.add(MeshFace(a: a, b: b, c: c, material: 'gold', normal: n, center: (v[a] + v[b] + v[c])..scale(1 / 3)));
+      f.add(MeshFace(a: a, b: c, c: d, material: 'item_core', normal: n, center: (v[a] + v[c] + v[d])..scale(1 / 3)));
+    }
+    return SledMesh(vertices: v, faces: f);
   }
 
   /// Carga y cachea la malla base exportada por Blender.

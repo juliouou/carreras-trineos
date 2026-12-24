@@ -8,13 +8,14 @@ import 'package:vector_math/vector_math_64.dart' as vm;
 import 'obj_parser.dart';
 import 'race_physics.dart';
 
-enum _PropKind { secondary, hero, flag }
+enum _PropKind { secondary, hero, flag, grandstand }
 
 /// Geometría precalculada de un circuito + variante para evitar `sqrt()` y allocs por frame.
 class _CachedTrackGeometry {
   final String cacheKey;
   final List<_RoadSeg> segments;
   final List<_PropPlacement> props;
+  final List<_OverheadArch> overheadArches;
   final _StartGateData startGate;
   final List<Offset> minimapPts;
 
@@ -22,6 +23,7 @@ class _CachedTrackGeometry {
     required this.cacheKey,
     required this.segments,
     required this.props,
+    required this.overheadArches,
     required this.startGate,
     required this.minimapPts,
   });
@@ -33,10 +35,16 @@ class _CachedTrackGeometry {
     const kerbW = 1.15;
     final segments = <_RoadSeg>[];
     final props = <_PropPlacement>[];
+    final overheadArches = <_OverheadArch>[];
     late _StartGateData startGate;
     final minimapPts = <Offset>[];
     final boostSet = sim.boostIndices;
     final specialSet = sim.specialIndices;
+    final archIndices = <int>{
+      ((18 / 100.0) * n).round() % n,
+      ((48 / 100.0) * n).round() % n,
+      ((76 / 100.0) * n).round() % n,
+    };
 
     const mapScale = 0.31;
     for (int i = 0; i < n; i++) {
@@ -58,15 +66,17 @@ class _CachedTrackGeometry {
       final plen = math.max(math.sqrt(ptx * ptx + ptz * ptz), 1e-4);
       final turnCross = (ptx / plen) * utz - (ptz / plen) * utx;
 
+      final oX = utx * 0.14;
+      final oZ = utz * 0.14;
       final aL = vm.Vector3(a.x + nx * halfRoad, a.y, a.z + nz * halfRoad);
       final aR = vm.Vector3(a.x - nx * halfRoad, a.y, a.z - nz * halfRoad);
-      final bL = vm.Vector3(b.x + nx * halfRoad, b.y, b.z + nz * halfRoad);
-      final bR = vm.Vector3(b.x - nx * halfRoad, b.y, b.z - nz * halfRoad);
+      final bL = vm.Vector3(b.x + nx * halfRoad + oX, b.y, b.z + nz * halfRoad + oZ);
+      final bR = vm.Vector3(b.x - nx * halfRoad + oX, b.y, b.z - nz * halfRoad + oZ);
 
       final aKL = vm.Vector3(a.x + nx * (halfRoad + kerbW), a.y + 0.02, a.z + nz * (halfRoad + kerbW));
-      final bKL = vm.Vector3(b.x + nx * (halfRoad + kerbW), b.y + 0.02, b.z + nz * (halfRoad + kerbW));
+      final bKL = vm.Vector3(b.x + nx * (halfRoad + kerbW) + oX, b.y + 0.02, b.z + nz * (halfRoad + kerbW) + oZ);
       final aKR = vm.Vector3(a.x - nx * (halfRoad + kerbW), a.y + 0.02, a.z - nz * (halfRoad + kerbW));
-      final bKR = vm.Vector3(b.x - nx * (halfRoad + kerbW), b.y + 0.02, b.z - nz * (halfRoad + kerbW));
+      final bKR = vm.Vector3(b.x - nx * (halfRoad + kerbW) + oX, b.y + 0.02, b.z - nz * (halfRoad + kerbW) + oZ);
 
       const cW = 0.24;
       final isBoost = boostSet.contains(i);
@@ -233,9 +243,51 @@ class _CachedTrackGeometry {
         );
       }
 
+      // 1) Gradas de campeonato flanqueando la recta de meta (Blender)
+      final faceTrackYaw = math.atan2(-nx, -nz);
+      if (i == 1) {
+        final off = halfRoad + 6.4;
+        props.add(_PropPlacement(
+          pos: vm.Vector3(a.x + nx * off, 0.0, a.z + nz * off),
+          yaw: faceTrackYaw,
+          scale: 1.35,
+          kind: _PropKind.grandstand,
+        ));
+      } else if (i == 4) {
+        final off = halfRoad + 6.4;
+        props.add(_PropPlacement(
+          pos: vm.Vector3(a.x - nx * off, 0.0, a.z - nz * off),
+          yaw: faceTrackYaw + math.pi,
+          scale: 1.35,
+          kind: _PropKind.grandstand,
+        ));
+      }
+
+      // Arcos aéreos temáticos que cruzan POR ENCIMA de la pista
+      if (archIndices.contains(i)) {
+        const archH = 6.9;
+        final lBase = vm.Vector3(a.x + nx * (halfRoad + 1.1), 0.0, a.z + nz * (halfRoad + 1.1));
+        final rBase = vm.Vector3(a.x - nx * (halfRoad + 1.1), 0.0, a.z - nz * (halfRoad + 1.1));
+        overheadArches.add(_OverheadArch(
+          cx: a.x,
+          cz: a.z,
+          leftBase: lBase,
+          leftOuterBase: vm.Vector3(lBase.x + nx * 0.9, 0.0, lBase.z + nz * 0.9),
+          leftTop: vm.Vector3(lBase.x, archH, lBase.z),
+          leftOuterTop: vm.Vector3(lBase.x + nx * 0.9, archH, lBase.z + nz * 0.9),
+          rightBase: rBase,
+          rightOuterBase: vm.Vector3(rBase.x - nx * 0.9, 0.0, rBase.z - nz * 0.9),
+          rightTop: vm.Vector3(rBase.x, archH, rBase.z),
+          rightOuterTop: vm.Vector3(rBase.x - nx * 0.9, archH, rBase.z - nz * 0.9),
+          beamLeftLow: vm.Vector3(lBase.x, archH - 1.1, lBase.z),
+          beamRightLow: vm.Vector3(rBase.x, archH - 1.1, rBase.z),
+          beamLeftTop: vm.Vector3(lBase.x, archH + 0.35, lBase.z),
+          beamRightTop: vm.Vector3(rBase.x, archH + 0.35, rBase.z),
+        ));
+      }
+
       // Set-dressing:
       // 1) Hero Landmarks (impacto inmediato cerca de salida + cada 14 segmentos)
-      final faceTrackYaw = math.atan2(-nx, -nz);
       if (i == 9 || (i > 12 && i % 14 == 0)) {
         final onLeft = i == 9 ? false : ((i ~/ 14).isEven);
         final sign = onLeft ? 1.0 : -1.0;
@@ -294,6 +346,7 @@ class _CachedTrackGeometry {
       cacheKey: '${sim.track.id}_${sim.variant.name}',
       segments: segments,
       props: props,
+      overheadArches: overheadArches,
       startGate: startGate,
       minimapPts: minimapPts,
     );
@@ -435,6 +488,8 @@ class RaceScenePainter extends CustomPainter {
   final Map<String, SledMesh> biomeProps;
   final Map<String, SledMesh> biomeHeroes;
   final SledMesh? raceFlagMesh;
+  final SledMesh? itemBoxMesh;
+  final SledMesh? grandstandMesh;
 
   RaceScenePainter({
     required this.sim,
@@ -442,6 +497,8 @@ class RaceScenePainter extends CustomPainter {
     required this.biomeProps,
     required this.biomeHeroes,
     required this.raceFlagMesh,
+    required this.itemBoxMesh,
+    required this.grandstandMesh,
     super.repaint,
   });
 
@@ -492,7 +549,11 @@ class RaceScenePainter extends CustomPainter {
     'window_glow': Color(0xFFFFD166),
     'banner': Color(0xFFF97316),
     'pole': Color(0xFFE2E8F0),
+    'gold': Color(0xFFFACC15),
+    'item_core': Color(0xFF38BDF8),
   };
+
+  static int _fogArgb = 0xFF7EC8E3;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -518,16 +579,19 @@ class RaceScenePainter extends CustomPainter {
     _fillPaint.color = sim.track.groundColor;
     canvas.drawRect(Rect.fromLTWH(0, horizonY, w, h - horizonY), _fillPaint);
 
-    // 3. Cámara chase nivelada: todo punto y=0 converge al sub-píxel en horizonY
+    // 3. Cámara chase nivelada con FOV reactivo en Turbo y micro-sacudida al chocar
     final p = sim.player;
-    const camDist = 8.2;
+    _fogArgb = sim.track.skyBottom.toARGB32();
+    final boostPull = p.boostTimer.clamp(0.0, 1.0);
+    final camDist = 8.2 + boostPull * 1.15;
     const camHeight = 3.9;
     const pitch = -0.20;
     final sinH = math.sin(p.heading);
     final cosH = math.cos(p.heading);
-    final focal = math.min(w, h) * 0.85;
+    final focal = math.min(w, h) * (0.85 - boostPull * 0.08);
     final cy = horizonY - math.tan(pitch) * focal;
-    final camX = p.x - sinH * camDist;
+    final shake = p.hitFlashTimer > 0.0 ? math.sin(animT * 55.0) * 0.25 : 0.0;
+    final camX = p.x - sinH * camDist + shake;
     const camY = camHeight;
     final camZ = p.z - cosH * camDist;
 
@@ -609,6 +673,21 @@ class RaceScenePainter extends CustomPainter {
           g.rightTop, postArgb);
     }
 
+    // 5b. Arcos aéreos temáticos sobre la pista (para pasar por debajo)
+    final archPostArgb = sim.track.gatePostColor.toARGB32();
+    final archBeamArgb = sim.track.surfaceAccentColor.toARGB32();
+    for (final arch in geo.overheadArches) {
+      final adx = arch.cx - camX;
+      final adz = arch.cz - camZ;
+      final afwd = adx * sinH + adz * cosH;
+      if (afwd < 4.0 || afwd > 155.0) continue;
+      final aside = (adx * cosH - adz * sinH).abs();
+      if (aside > afwd * 1.25 + 24.0) continue;
+      _pushQuad(camera, arch.leftBase, arch.leftOuterBase, arch.leftOuterTop, arch.leftTop, archPostArgb);
+      _pushQuad(camera, arch.rightBase, arch.rightOuterBase, arch.rightOuterTop, arch.rightTop, archPostArgb);
+      _pushQuad(camera, arch.beamLeftLow, arch.beamRightLow, arch.beamRightTop, arch.beamLeftTop, archBeamArgb);
+    }
+
     // 6. Set-dressing 3D real exportado desde Blender 5.3 (frustum + backface culling)
     final propMesh = biomeProps[trackId];
     final heroMesh = biomeHeroes[trackId];
@@ -677,6 +756,26 @@ class RaceScenePainter extends CustomPainter {
             );
           }
           break;
+        case _PropKind.grandstand:
+          if (grandstandMesh != null) {
+            _pushMesh(
+              camera,
+              grandstandMesh!,
+              pr.pos.x,
+              pr.pos.y,
+              pr.pos.z,
+              pr.yaw,
+              0.0,
+              pr.scale,
+              camX,
+              camY,
+              camZ,
+              (mat) => mat == 'banner'
+                  ? flagBannerArgb
+                  : ((_propPalette[mat]?.toARGB32()) ?? 0xFF7C4A27),
+            );
+          }
+          break;
         case _PropKind.secondary:
           if (propMesh != null) {
             _pushMesh(
@@ -697,6 +796,50 @@ class RaceScenePainter extends CustomPainter {
             _pushFallbackPine(camera, pr.pos, sim.track.propColor);
           }
       }
+    }
+
+    // 6b. Cajas `?` de Power-Up rotando y flotando (Blender)
+    if (itemBoxMesh != null) {
+      for (final box in sim.itemBoxes) {
+        if (!box.isActive) continue;
+        final dx = box.x - camX;
+        final dz = box.z - camZ;
+        final fwd = dx * sinH + dz * cosH;
+        if (fwd < 1.5 || fwd > 125.0) continue;
+        final side = (dx * cosH - dz * sinH).abs();
+        if (side > fwd * 1.15 + 14.0) continue;
+        final bobY = 0.55 + 0.24 * math.sin(animT * 3.4 + box.id);
+        _pushMesh(
+          camera,
+          itemBoxMesh!,
+          box.x,
+          bobY,
+          box.z,
+          animT * 2.2 + box.id * 0.9,
+          0.12 * math.sin(animT * 2.4 + box.id),
+          0.95,
+          camX,
+          camY,
+          camZ,
+          (mat) => (_propPalette[mat]?.toARGB32()) ?? 0xFFFACC15,
+        );
+      }
+    }
+
+    // 6c. Proyectiles Bola de Nieve 3D
+    for (final pr in sim.projectiles) {
+      final top = vm.Vector3(pr.x, pr.y + 0.72, pr.z);
+      final bot = vm.Vector3(pr.x, pr.y - 0.55, pr.z);
+      final l = vm.Vector3(pr.x - 0.65, pr.y, pr.z);
+      final r = vm.Vector3(pr.x + 0.65, pr.y, pr.z);
+      final f = vm.Vector3(pr.x, pr.y, pr.z + 0.65);
+      final b = vm.Vector3(pr.x, pr.y, pr.z - 0.65);
+      _pushTri(camera, top, l, f, 0xFFE0F2FE);
+      _pushTri(camera, top, f, r, 0xFFFFFFFF);
+      _pushTri(camera, top, r, b, 0xFF7DD3FC);
+      _pushTri(camera, top, b, l, 0xFFBAE6FD);
+      _pushTri(camera, bot, f, l, 0xFF38BDF8);
+      _pushTri(camera, bot, r, f, 0xFF7DD3FC);
     }
 
     // 7. Sombras y los 6 trineos con la malla de Blender
@@ -741,8 +884,67 @@ class RaceScenePainter extends CustomPainter {
       }
     }
 
+    // Llamas animadas en los 2 escapes del jugador al acelerar o activar Turbo
+    if (sledMesh != null && (p.speed > 5.5 || sim.isBoosting)) {
+      final flick = 0.8 + 0.45 * math.sin(animT * 38.0);
+      final flameLen = (sim.isBoosting ? 2.65 : 1.15) * flick;
+      final outerColor = sim.isBoosting ? 0xFF00F5D4 : 0xFFFF6B35;
+      final innerColor = sim.isBoosting ? 0xFFFFFFFF : 0xFFFDE047;
+      for (final side in const [-0.52, 0.52]) {
+        final nx = math.cos(p.heading) * side;
+        final nz = -math.sin(p.heading) * side;
+        final bx = p.x + nx - sinH * 1.95;
+        final bz = p.z + nz - cosH * 1.95;
+        final tx = bx - sinH * flameLen;
+        final tz = bz - cosH * flameLen;
+        final tip = vm.Vector3(tx, 0.68, tz);
+        final a = vm.Vector3(bx - math.cos(p.heading) * 0.24, 0.56, bz + math.sin(p.heading) * 0.24);
+        final b = vm.Vector3(bx + math.cos(p.heading) * 0.24, 0.56, bz - math.sin(p.heading) * 0.24);
+        final c = vm.Vector3(bx, 0.96, bz);
+        _pushTri(camera, a, b, tip, outerColor);
+        _pushTri(camera, a, c, tip, innerColor);
+        _pushTri(camera, b, c, tip, innerColor);
+      }
+    }
+
     // 1 sola llamada GPU drawVertices para TODA la escena 3D
     _batch.flush(canvas, _vertexPaint);
+
+    // 7b. Estela de nieve detrás de los esquís del jugador + Aro de Escudo de Hielo
+    if (p.speed > 5.0) {
+      for (final side in const [-0.95, 0.95]) {
+        final sx = p.x + math.cos(p.heading) * side - sinH * 2.1;
+        final sz = p.z - math.sin(p.heading) * side - cosH * 2.1;
+        for (int j = 0; j < 4; j++) {
+          final spread = (j + 1) * 0.55;
+          final puff = camera.projectOffset(
+            sx - sinH * spread + math.sin(animT * 18 + j * 2.1 + side) * 0.22,
+            0.22 + j * 0.12,
+            sz - cosH * spread,
+          );
+          if (puff != null && puff.depth > 0.8) {
+            final r = (sim.isBoosting ? 7.0 : 5.0) * (1.0 - j * 0.16);
+            _fillPaint.color = (sim.isBoosting && p.bankAngle.abs() > 0.08
+                    ? const Color(0xFF67E8F9)
+                    : Colors.white)
+                .withValues(alpha: 0.42 - j * 0.08);
+            canvas.drawCircle(puff.screen, r, _fillPaint);
+          }
+        }
+      }
+    }
+    if (sim.hasShield) {
+      final center = camera.projectOffset(p.x, 1.15, p.z);
+      if (center != null && center.depth > 0.8) {
+        final radius = (220.0 / center.depth) * 1.15 + 6.0 * math.sin(animT * 10.0);
+        _fillPaint.color = const Color(0xFF2DD4BF).withValues(alpha: 0.16);
+        canvas.drawCircle(center.screen, radius, _fillPaint);
+        _strokePaint
+          ..strokeWidth = 3.0
+          ..color = const Color(0xFF67E8F9).withValues(alpha: 0.85);
+        canvas.drawCircle(center.screen, radius, _strokePaint);
+      }
+    }
 
     // 8. Atmósfera viva por bioma + líneas de velocidad al activar Boost Pad
     _drawBiomeParticles(canvas, w, h, trackId, animT);
@@ -1084,7 +1286,11 @@ class RaceScenePainter extends CustomPainter {
 
       final rawDot = rnx * sunX + rny * sunY + rnz * sunZ;
       final dot = rawDot < 0.0 ? 0.0 : (rawDot > 1.0 ? 1.0 : rawDot);
-      final light = 0.42 + dot * 0.58;
+      final mat = face.material;
+      final isEmissive =
+          mat == 'window_glow' || mat == 'glow' || mat == 'lava' || mat == 'ember';
+      final light = isEmissive ? 1.0 : (0.42 + dot * 0.58);
+      final sortDepth = isEmissive ? depth - 0.35 : depth;
 
       _batch.add(
         _projX[a],
@@ -1093,8 +1299,8 @@ class RaceScenePainter extends CustomPainter {
         _projY[b],
         _projX[c],
         _projY[c],
-        depth,
-        _shadeArgb(argbForMaterial(face.material), light),
+        sortDepth,
+        _applyFog(_shadeArgb(argbForMaterial(mat), light), depth),
       );
     }
   }
@@ -1174,6 +1380,7 @@ class RaceScenePainter extends CustomPainter {
     if (avgDepth > 185.0) return;
 
     final dBiased = avgDepth + depthBias;
+    final foggedColor = _applyFog(colorArgb, avgDepth);
     final sx0 = _clipX[0];
     final sy0 = _clipY[0];
     for (int i = 1; i + 1 < outCount; i++) {
@@ -1185,7 +1392,7 @@ class RaceScenePainter extends CustomPainter {
         _clipX[i + 1],
         _clipY[i + 1],
         dBiased,
-        colorArgb,
+        foggedColor,
       );
     }
   }
@@ -1220,6 +1427,25 @@ class RaceScenePainter extends CustomPainter {
     final g = (((argb >>> 8) & 0xFF) * factor).round().clamp(0, 255);
     final b = ((argb & 0xFF) * factor).round().clamp(0, 255);
     return (a << 24) | (r << 16) | (g << 8) | b;
+  }
+
+  /// Niebla atmosférica suave hacia el color inferior del cielo en la lejanía.
+  @pragma('vm:prefer-inline')
+  static int _applyFog(int argb, double depth) {
+    if (depth <= 58.0) return argb;
+    final a = (argb >>> 24) & 0xFF;
+    if (a < 230) return argb; // preservar sombras/overlays semitransparentes
+    final t = ((depth - 58.0) / 102.0).clamp(0.0, 0.72);
+    final r = (argb >>> 16) & 0xFF;
+    final g = (argb >>> 8) & 0xFF;
+    final b = argb & 0xFF;
+    final fr = (_fogArgb >>> 16) & 0xFF;
+    final fg = (_fogArgb >>> 8) & 0xFF;
+    final fb = _fogArgb & 0xFF;
+    final nr = (r + (fr - r) * t).round();
+    final ng = (g + (fg - g) * t).round();
+    final nb = (b + (fb - b) * t).round();
+    return (a << 24) | (nr << 16) | (ng << 8) | nb;
   }
 
   void _drawMinimap(Canvas canvas, Size size, _CachedTrackGeometry geo) {
@@ -1414,6 +1640,40 @@ class _PropPlacement {
     required this.yaw,
     required this.scale,
     required this.kind,
+  });
+}
+
+class _OverheadArch {
+  final double cx;
+  final double cz;
+  final vm.Vector3 leftBase;
+  final vm.Vector3 leftOuterBase;
+  final vm.Vector3 leftTop;
+  final vm.Vector3 leftOuterTop;
+  final vm.Vector3 rightBase;
+  final vm.Vector3 rightOuterBase;
+  final vm.Vector3 rightTop;
+  final vm.Vector3 rightOuterTop;
+  final vm.Vector3 beamLeftLow;
+  final vm.Vector3 beamRightLow;
+  final vm.Vector3 beamLeftTop;
+  final vm.Vector3 beamRightTop;
+
+  const _OverheadArch({
+    required this.cx,
+    required this.cz,
+    required this.leftBase,
+    required this.leftOuterBase,
+    required this.leftTop,
+    required this.leftOuterTop,
+    required this.rightBase,
+    required this.rightOuterBase,
+    required this.rightTop,
+    required this.rightOuterTop,
+    required this.beamLeftLow,
+    required this.beamRightLow,
+    required this.beamLeftTop,
+    required this.beamRightTop,
   });
 }
 
