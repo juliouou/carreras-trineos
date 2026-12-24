@@ -72,7 +72,7 @@ class _CachedTrackGeometry {
         cBL: vm.Vector3(b.x + nx * cW, b.y + 0.03, b.z + nz * cW),
       ));
 
-      if (i == 0) {
+      if (i == 1) {
         const postH = 7.2;
         final leftBase = vm.Vector3(a.x + nx * (halfRoad + 1.0), a.y, a.z + nz * (halfRoad + 1.0));
         final rightBase = vm.Vector3(a.x - nx * (halfRoad + 1.0), a.y, a.z - nz * (halfRoad + 1.0));
@@ -106,14 +106,19 @@ class _CachedTrackGeometry {
         );
       }
 
-      // Colocar props 3D de Blender a ambos lados del circuito
-      if (i % 3 == 1) {
-        final side = (i % 6 == 1) ? 1.0 : -1.0;
-        final off = halfRoad + 6.0 + ((i * 7) % 5);
+      // Colocar props 3D de Blender a ambos lados del circuito (similar al diorama)
+      if (i % 2 == 0) {
+        final offL = halfRoad + 4.2 + ((i * 5) % 4);
+        final offR = halfRoad + 4.6 + ((i * 3) % 4);
         props.add(_PropPlacement(
-          pos: vm.Vector3(a.x + nx * side * off, a.y, a.z + nz * side * off),
+          pos: vm.Vector3(a.x + nx * offL, a.y, a.z + nz * offL),
           yaw: (i * 1.37) % (math.pi * 2),
-          scale: 1.0 + ((i * 3) % 4) * 0.14,
+          scale: 0.95 + ((i * 3) % 4) * 0.12,
+        ));
+        props.add(_PropPlacement(
+          pos: vm.Vector3(a.x - nx * offR, a.y, a.z - nz * offR),
+          yaw: (i * 2.13 + 0.8) % (math.pi * 2),
+          scale: 0.90 + ((i * 5) % 4) * 0.12,
         ));
       }
     }
@@ -242,7 +247,7 @@ class RaceScenePainter extends CustomPainter {
     }
     final dL = camera.project(g.leftTop);
     final dR = camera.project(g.rightTop);
-    if (dL != null && dR != null && ((dL.depth + dR.depth) * 0.5) >= 12.0) {
+    if (dL != null && dR != null && ((dL.depth + dR.depth) * 0.5) >= 7.5) {
       _pushQuad(drawItems, camera, g.leftTop, g.rightTop, g.bannerRight,
           g.bannerLeft, const Color(0xFFF59E0B));
       _pushQuad(drawItems, camera, g.leftBase, g.leftOuterBase, g.leftOuterTop,
@@ -253,7 +258,7 @@ class RaceScenePainter extends CustomPainter {
 
     // 6. Props 3D reales exportados desde Blender 5.3.1 (con distance + backface culling)
     final propMesh = biomeProps[trackId];
-    final maxPropDistSq = 125.0 * 125.0;
+    final maxPropDistSq = 110.0 * 110.0;
     for (final pr in geo.props) {
       final dx = pr.pos.x - camX;
       final dz = pr.pos.z - camZ;
