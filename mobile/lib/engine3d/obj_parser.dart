@@ -8,6 +8,7 @@ class MeshFace {
   final int c;
   final String material;
   final Vector3 normal;
+  final Vector3 center;
 
   const MeshFace({
     required this.a,
@@ -15,6 +16,7 @@ class MeshFace {
     required this.c,
     required this.material,
     required this.normal,
+    required this.center,
   });
 }
 
@@ -115,8 +117,10 @@ class SledMesh {
         final d = base + q[3];
         final n1 = (vertices[b] - vertices[a]).cross(vertices[c] - vertices[a]);
         if (n1.length2 > 1e-9) n1.normalize();
-        faces.add(MeshFace(a: a, b: b, c: c, material: mat, normal: n1));
-        faces.add(MeshFace(a: a, b: c, c: d, material: mat, normal: n1));
+        final c1 = (vertices[a] + vertices[b] + vertices[c])..scale(1.0 / 3.0);
+        final c2 = (vertices[a] + vertices[c] + vertices[d])..scale(1.0 / 3.0);
+        faces.add(MeshFace(a: a, b: b, c: c, material: mat, normal: n1, center: c1));
+        faces.add(MeshFace(a: a, b: c, c: d, material: mat, normal: n1, center: c2));
       }
     }
 
@@ -172,20 +176,28 @@ class SledMesh {
             continue;
           }
           final v0 = vertices[a];
-          final e1 = vertices[b] - v0;
-          final e2 = vertices[c] - v0;
+          final v1 = vertices[b];
+          final v2 = vertices[c];
+          final e1 = v1 - v0;
+          final e2 = v2 - v0;
           final n = e1.cross(e2);
           if (n.length2 > 1e-9) {
             n.normalize();
           } else {
             n.setValues(0, 1, 0);
           }
+          final center = Vector3(
+            (v0.x + v1.x + v2.x) * (1.0 / 3.0),
+            (v0.y + v1.y + v2.y) * (1.0 / 3.0),
+            (v0.z + v1.z + v2.z) * (1.0 / 3.0),
+          );
           faces.add(MeshFace(
             a: a,
             b: b,
             c: c,
             material: currentMaterial,
             normal: n,
+            center: center,
           ));
         }
       }

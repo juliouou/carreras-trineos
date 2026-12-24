@@ -18,12 +18,14 @@ class _HudSnapshot {
   final int speedKmh;
   final int progressPct;
   final bool running;
+  final int fps;
 
   const _HudSnapshot({
     required this.lapMs,
     required this.speedKmh,
     required this.progressPct,
     required this.running,
+    required this.fps,
   });
 }
 
@@ -68,11 +70,20 @@ class _RaceScreenState extends State<RaceScreen>
   late final Ticker _ticker;
   final _SceneTickNotifier _sceneTick = _SceneTickNotifier();
   final ValueNotifier<_HudSnapshot> _hud = ValueNotifier(
-    const _HudSnapshot(lapMs: 0, speedKmh: 0, progressPct: 0, running: false),
+    const _HudSnapshot(
+      lapMs: 0,
+      speedKmh: 0,
+      progressPct: 0,
+      running: false,
+      fps: 60,
+    ),
   );
 
   Duration _lastElapsed = Duration.zero;
   double _hudAccum = 0.0;
+  int _fpsFrames = 0;
+  double _fpsAccum = 0.0;
+  int _currentFps = 60;
   Offset _joystickInput = Offset.zero;
   final Set<LogicalKeyboardKey> _pressedKeys = {};
   final FocusNode _focusNode = FocusNode();
@@ -96,7 +107,15 @@ class _RaceScreenState extends State<RaceScreen>
     _sim.step(dt, _mergedInput());
     _sceneTick.tick();
 
-    // Actualizar texto HUD solo cada ~66 ms (~15 Hz) para evitar rebuilds innecesarios
+    // Actualizar FPS y texto HUD cada ~66 ms (~15 Hz) para evitar rebuilds innecesarios
+    _fpsFrames += 1;
+    _fpsAccum += dt;
+    if (_fpsAccum >= 0.45) {
+      _currentFps = (_fpsFrames / _fpsAccum).round().clamp(1, 240);
+      _fpsFrames = 0;
+      _fpsAccum = 0.0;
+    }
+
     _hudAccum += dt;
     if (_hudAccum >= 0.066) {
       _hudAccum = 0.0;
@@ -105,6 +124,7 @@ class _RaceScreenState extends State<RaceScreen>
         speedKmh: (_sim.player.speed.abs() * 3.8).round(),
         progressPct: _sim.progressPercent,
         running: _sim.running,
+        fps: _currentFps,
       );
     }
   }
@@ -118,11 +138,12 @@ class _RaceScreenState extends State<RaceScreen>
         track: widget.selectedTrack,
         playerRacer: widget.selectedRacer,
       );
-      _hud.value = const _HudSnapshot(
+      _hud.value = _HudSnapshot(
         lapMs: 0,
         speedKmh: 0,
         progressPct: 0,
         running: false,
+        fps: _currentFps,
       );
       _sceneTick.tick();
     }
@@ -200,17 +221,19 @@ class _RaceScreenState extends State<RaceScreen>
         speedKmh: (_sim.player.speed.abs() * 3.8).round(),
         progressPct: _sim.progressPercent,
         running: true,
+        fps: _currentFps,
       );
       _focusNode.requestFocus();
       return;
     }
     final measuredMs = _sim.currentLapMs;
     _sim.startRace();
-    _hud.value = const _HudSnapshot(
+    _hud.value = _HudSnapshot(
       lapMs: 0,
       speedKmh: 0,
       progressPct: 0,
       running: true,
+      fps: _currentFps,
     );
     await _saveLapToLocalSqlite(measuredMs, label: 'Vuelta cronometrada');
   }
@@ -377,7 +400,7 @@ class _RaceScreenState extends State<RaceScreen>
                               ),
                             ),
                             Text(
-                              '${snap.speedKmh} km/h  •  Avance ${snap.progressPct}%  •  #${widget.selectedRacer.number}',
+                              '${snap.speedKmh} km/h  •  Avance ${snap.progressPct}%  •  #${widget.selectedRacer.number}  •  ${snap.fps} FPS',
                               style: const TextStyle(
                                 color: Colors.white70,
                                 fontSize: 11,
