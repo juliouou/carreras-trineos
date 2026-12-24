@@ -2,6 +2,10 @@
 
 Sistema de telemetría, cronometraje y clasificación estilo **Mario Kart** para competencias de trineos sobre hielo y nieve. Los jugadores conducen cualquiera de los **6 competidores** (construidos a partir de una misma malla 3D base diseñada en Blender) en **5 circuitos** distintos, registran vueltas incluso en **Modo Avión** dentro de **SQLite local** y sincronizan de forma idempotente hacia un backend **Rust en arquitectura estricta de 3 capas** respaldado por **PostgreSQL 16**.
 
+![Diorama 3D en Blender 5.3](blender/renders/diorama_blender.png)
+
+*Render oficial generado en vivo desde [blender/carreras_trineos_diorama.blend](blender/carreras_trineos_diorama.blend) con el servidor MCP oficial de Blender Lab (`EEVEE`, 1280×720).*
+
 ---
 
 ## Stack Tecnológico
