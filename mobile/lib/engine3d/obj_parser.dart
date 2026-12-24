@@ -29,6 +29,33 @@ class SledMesh {
   });
 
   static SledMesh? _cached;
+  static Map<String, SledMesh>? _cachedProps;
+
+  /// Carga y cachea los 5 props de escenario generados por Blender para cada bioma.
+  static Future<Map<String, SledMesh>> loadBiomeProps() async {
+    if (_cachedProps != null) return _cachedProps!;
+    const mapping = <String, String>{
+      'alpine-loop': 'assets/models/prop_alpine_pine.obj',
+      'glacier-drift': 'assets/models/prop_glacier_crystal.obj',
+      'aurora-ridge': 'assets/models/prop_aurora_pillar.obj',
+      'pine-canyon': 'assets/models/prop_canyon_rock.obj',
+      'frost-volcano': 'assets/models/prop_volcano_spire.obj',
+    };
+    final result = <String, SledMesh>{};
+    for (final entry in mapping.entries) {
+      try {
+        final raw = await rootBundle.loadString(entry.value);
+        final parsed = parseObj(raw);
+        if (parsed.faces.isNotEmpty) {
+          result[entry.key] = parsed;
+        }
+      } catch (_) {
+        // Si un prop opcional no carga, el escenario sigue usando respaldo ligero.
+      }
+    }
+    _cachedProps = result;
+    return result;
+  }
 
   /// Carga y cachea la malla base exportada por Blender.
   /// Si el asset fallara por cualquier motivo, usa una malla procedural de respaldo

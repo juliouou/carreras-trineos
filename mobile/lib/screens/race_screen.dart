@@ -1,6 +1,5 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
@@ -14,10 +13,28 @@ import '../models/track.dart';
 import '../widgets/sled_preview_3d.dart';
 import '../widgets/virtual_joystick.dart';
 
-/// Pantalla principal de simulación 3D:
-/// - Selector de los 5 circuitos y 6 competidores (trineo base de Blender).
-/// - Conducción con joystick virtual (y soporte de teclado WASD / Flechas).
-/// - Botón "Iniciar / Registrar vuelta" que guarda al instante en SQLite con UUID y `pending`.
+class _HudSnapshot {
+  final int lapMs;
+  final int speedKmh;
+  final int progressPct;
+  final bool running;
+
+  const _HudSnapshot({
+    required this.lapMs,
+    required this.speedKmh,
+    required this.progressPct,
+    required this.running,
+  });
+}
+
+class _SceneTickNotifier extends ChangeNotifier {
+  void tick() => notifyListeners();
+}
+
+/// Pantalla principal de simulación 3D optimizada a VSync:
+/// - Usa `Ticker` (`requestAnimationFrame`) + `ChangeNotifier` (`repaint:`) en `RepaintBoundary`
+///   para NO reconstruir todo el árbol de widgets 60 veces por segundo.
+/// - El HUD numérico se actualiza solo a ~15 Hz con `ValueListenableBuilder`.
 class RaceScreen extends StatefulWidget {
   const RaceScreen({
     super.key,
@@ -26,6 +43,7 @@ class RaceScreen extends StatefulWidget {
     required this.onTrackChanged,
     required this.onRacerChanged,
     required this.sledMesh,
+    required this.biomeProps,
     required this.airplaneMode,
     required this.onLapSaved,
   });
@@ -35,6 +53,7 @@ class RaceScreen extends StatefulWidget {
   final ValueChanged<RaceTrack> onTrackChanged;
   final ValueChanged<RacerProfile> onRacerChanged;
   final SledMesh? sledMesh;
+  final Map<String, SledMesh> biomeProps;
   final bool airplaneMode;
   final Future<void> Function() onLapSaved;
 
@@ -42,11 +61,18 @@ class RaceScreen extends StatefulWidget {
   State<RaceScreen> createState() => _RaceScreenState();
 }
 
-class _RaceScreenState extends State<RaceScreen> {
+class _RaceScreenState extends State<RaceScreen>
+    with SingleTickerProviderStateMixin {
   final Uuid _uuid = const Uuid();
   late RaceSimulation _sim;
-  Timer? _ticker;
-  DateTime _lastTick = DateTime.now();
+  late final Ticker _ticker;
+  final _SceneTickNotifier _sceneTick = _SceneTickNotifier();
+  final ValueNotifier<_HudSnapshot> _hud = ValueNotifier(
+    const _HudSnapshot(lapMs: 0, speedKmh: 0, progressPct: 0, running: false),
+  );
+
+  Duration _lastElapsed = Duration.zero;
+  double _hudAccum = 0.0;
   Offset _joystickInput = Offset.zero;
   final Set<LogicalKeyboardKey> _pressedKeys = {};
   final FocusNode _focusNode = FocusNode();
@@ -58,15 +84,29 @@ class _RaceScreenState extends State<RaceScreen> {
       track: widget.selectedTrack,
       playerRacer: widget.selectedRacer,
     );
-    _lastTick = DateTime.now();
-    _ticker = Timer.periodic(const Duration(milliseconds: 16), (_) {
-      final now = DateTime.now();
-      final dt = now.difference(_lastTick).inMicroseconds / 1e6;
-      _lastTick = now;
-      final input = _mergedInput();
-      _sim.step(dt, input);
-      if (mounted) setState(() {});
-    });
+    _ticker = createTicker(_onTick)..start();
+  }
+
+  void _onTick(Duration elapsed) {
+    final dt = _lastElapsed == Duration.zero
+        ? 0.016
+        : (elapsed - _lastElapsed).inMicroseconds / 1e6;
+    _lastElapsed = elapsed;
+
+    _sim.step(dt, _mergedInput());
+    _sceneTick.tick();
+
+    // Actualizar texto HUD solo cada ~66 ms (~15 Hz) para evitar rebuilds innecesarios
+    _hudAccum += dt;
+    if (_hudAccum >= 0.066) {
+      _hudAccum = 0.0;
+      _hud.value = _HudSnapshot(
+        lapMs: _sim.currentLapMs,
+        speedKmh: (_sim.player.speed.abs() * 3.8).round(),
+        progressPct: _sim.progressPercent,
+        running: _sim.running,
+      );
+    }
   }
 
   @override
@@ -78,12 +118,21 @@ class _RaceScreenState extends State<RaceScreen> {
         track: widget.selectedTrack,
         playerRacer: widget.selectedRacer,
       );
+      _hud.value = const _HudSnapshot(
+        lapMs: 0,
+        speedKmh: 0,
+        progressPct: 0,
+        running: false,
+      );
+      _sceneTick.tick();
     }
   }
 
   @override
   void dispose() {
-    _ticker?.cancel();
+    _ticker.dispose();
+    _sceneTick.dispose();
+    _hud.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -145,12 +194,24 @@ class _RaceScreenState extends State<RaceScreen> {
 
   Future<void> _onMainButtonPressed() async {
     if (!_sim.running) {
-      setState(() => _sim.startRace());
+      _sim.startRace();
+      _hud.value = _HudSnapshot(
+        lapMs: 0,
+        speedKmh: (_sim.player.speed.abs() * 3.8).round(),
+        progressPct: _sim.progressPercent,
+        running: true,
+      );
       _focusNode.requestFocus();
       return;
     }
     final measuredMs = _sim.currentLapMs;
-    setState(() => _sim.startRace());
+    _sim.startRace();
+    _hud.value = const _HudSnapshot(
+      lapMs: 0,
+      speedKmh: 0,
+      progressPct: 0,
+      running: true,
+    );
     await _saveLapToLocalSqlite(measuredMs, label: 'Vuelta cronometrada');
   }
 
@@ -229,8 +290,6 @@ class _RaceScreenState extends State<RaceScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final speedKmh = (_sim.player.speed.abs() * 3.8).round();
-
     return KeyboardListener(
       focusNode: _focusNode,
       autofocus: true,
@@ -243,7 +302,6 @@ class _RaceScreenState extends State<RaceScreen> {
       },
       child: Column(
         children: [
-          // Selector compacto de circuito (5) y piloto (6)
           _SelectorsBar(
             selectedTrack: widget.selectedTrack,
             selectedRacer: widget.selectedRacer,
@@ -251,73 +309,84 @@ class _RaceScreenState extends State<RaceScreen> {
             onRacerChanged: widget.onRacerChanged,
             sledMesh: widget.sledMesh,
           ),
-          // Escenario 3D interactivo
           Expanded(
             child: Stack(
               fit: StackFit.expand,
               children: [
-                ClipRect(
-                  child: CustomPaint(
-                    painter: RaceScenePainter(
-                      sim: _sim,
-                      sledMesh: widget.sledMesh,
+                // Lienzo 3D aislado en RepaintBoundary: solo este widget se repinta a VSync
+                RepaintBoundary(
+                  child: ClipRect(
+                    child: CustomPaint(
+                      painter: RaceScenePainter(
+                        sim: _sim,
+                        sledMesh: widget.sledMesh,
+                        biomeProps: widget.biomeProps,
+                        repaint: _sceneTick,
+                      ),
                     ),
                   ),
                 ),
-                // HUD superior izquierdo
+                // HUD superior izquierdo (actualizado a ~15 Hz sin reconstruir el resto)
                 Positioned(
                   left: 12,
                   top: 12,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.56),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: Colors.white24),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
+                  child: ValueListenableBuilder<_HudSnapshot>(
+                    valueListenable: _hud,
+                    builder: (context, snap, _) {
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.56),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: Colors.white24),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Icon(
-                              widget.airplaneMode ? Icons.airplanemode_active : Icons.wifi,
-                              size: 14,
-                              color: widget.airplaneMode
-                                  ? const Color(0xFFF87171)
-                                  : const Color(0xFF34D399),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  widget.airplaneMode
+                                      ? Icons.airplanemode_active
+                                      : Icons.wifi,
+                                  size: 14,
+                                  color: widget.airplaneMode
+                                      ? const Color(0xFFF87171)
+                                      : const Color(0xFF34D399),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  widget.selectedTrack.name,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: 6),
+                            const SizedBox(height: 4),
                             Text(
-                              widget.selectedTrack.name,
+                              formatLapMs(snap.lapMs),
                               style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
+                                color: Color(0xFF38BDF8),
+                                fontWeight: FontWeight.w800,
+                                fontSize: 24,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                            Text(
+                              '${snap.speedKmh} km/h  •  Avance ${snap.progressPct}%  •  #${widget.selectedRacer.number}',
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 11,
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          formatLapMs(_sim.currentLapMs),
-                          style: const TextStyle(
-                            color: Color(0xFF38BDF8),
-                            fontWeight: FontWeight.w800,
-                            fontSize: 24,
-                            fontFeatures: [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                        Text(
-                          '$speedKmh km/h  •  Avance ${_sim.progressPercent}%  •  #${widget.selectedRacer.number}',
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ],
-                    ),
+                      );
+                    },
                   ),
                 ),
                 // Joystick virtual (inferior izquierda)
@@ -363,25 +432,32 @@ class _RaceScreenState extends State<RaceScreen> {
                         label: const Text('Demo rápida'),
                       ),
                       const SizedBox(height: 10),
-                      SizedBox(
-                        height: 52,
-                        child: FilledButton.icon(
-                          onPressed: _onMainButtonPressed,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _sim.running
-                                ? const Color(0xFF10B981)
-                                : const Color(0xFF0284C7),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 18),
-                          ),
-                          icon: Icon(
-                            _sim.running ? Icons.flag : Icons.play_arrow,
-                          ),
-                          label: Text(
-                            _sim.running ? 'Registrar vuelta' : 'Iniciar / Registrar vuelta',
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                        ),
+                      ValueListenableBuilder<_HudSnapshot>(
+                        valueListenable: _hud,
+                        builder: (context, snap, _) {
+                          return SizedBox(
+                            height: 52,
+                            child: FilledButton.icon(
+                              onPressed: _onMainButtonPressed,
+                              style: FilledButton.styleFrom(
+                                backgroundColor: snap.running
+                                    ? const Color(0xFF10B981)
+                                    : const Color(0xFF0284C7),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(horizontal: 18),
+                              ),
+                              icon: Icon(
+                                snap.running ? Icons.flag : Icons.play_arrow,
+                              ),
+                              label: Text(
+                                snap.running
+                                    ? 'Registrar vuelta'
+                                    : 'Iniciar / Registrar vuelta',
+                                style: const TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -417,7 +493,6 @@ class _SelectorsBar extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Column(
         children: [
-          // 5 circuitos
           SizedBox(
             height: 36,
             child: ListView.separated(
@@ -446,7 +521,6 @@ class _SelectorsBar extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          // 6 competidores con vista previa 3D real del trineo de Blender
           SizedBox(
             height: 62,
             child: ListView.separated(
@@ -475,11 +549,13 @@ class _SelectorsBar extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        // Solo el piloto activo rota; los otros 5 quedan estáticos para ahorrar CPU
                         SledPreview3D(
                           mesh: sledMesh,
                           racer: racer,
                           width: 48,
                           height: 44,
+                          animate: active,
                         ),
                         const SizedBox(width: 6),
                         Column(

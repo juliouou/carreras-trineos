@@ -6,7 +6,9 @@ import 'package:vector_math/vector_math_64.dart' as vm;
 import '../engine3d/obj_parser.dart';
 import '../models/racer.dart';
 
-/// Vista previa 3D rotatoria del trineo exportado de Blender para el selector de piloto.
+/// Vista previa 3D optimizada del trineo exportado de Blender.
+/// Solo la tarjeta seleccionada (`animate == true`) rota continuamente; las demás
+/// se renderizan estáticas en ángulo 3/4 dentro de `RepaintBoundary` (0 repintados/frame).
 class SledPreview3D extends StatefulWidget {
   const SledPreview3D({
     super.key,
@@ -14,12 +16,14 @@ class SledPreview3D extends StatefulWidget {
     required this.racer,
     this.height = 72,
     this.width = 96,
+    this.animate = true,
   });
 
   final SledMesh? mesh;
   final RacerProfile racer;
   final double height;
   final double width;
+  final bool animate;
 
   @override
   State<SledPreview3D> createState() => _SledPreview3DState();
@@ -27,14 +31,37 @@ class SledPreview3D extends StatefulWidget {
 
 class _SledPreview3DState extends State<SledPreview3D>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 7),
-  )..repeat();
+  AnimationController? _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncController();
+  }
+
+  @override
+  void didUpdateWidget(covariant SledPreview3D oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.animate != widget.animate) {
+      _syncController();
+    }
+  }
+
+  void _syncController() {
+    if (widget.animate) {
+      _controller ??= AnimationController(
+        vsync: this,
+        duration: const Duration(seconds: 7),
+      );
+      _controller!.repeat();
+    } else {
+      _controller?.stop();
+    }
+  }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _controller?.dispose();
     super.dispose();
   }
 
@@ -48,18 +75,33 @@ class _SledPreview3DState extends State<SledPreview3D>
       );
     }
 
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, _) {
-        return CustomPaint(
+    if (!widget.animate || _controller == null) {
+      return RepaintBoundary(
+        child: CustomPaint(
           size: Size(widget.width, widget.height),
           painter: _PreviewPainter(
             mesh: widget.mesh!,
             racer: widget.racer,
-            angle: _controller.value * math.pi * 2,
+            angle: 0.9,
           ),
-        );
-      },
+        ),
+      );
+    }
+
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _controller!,
+        builder: (context, _) {
+          return CustomPaint(
+            size: Size(widget.width, widget.height),
+            painter: _PreviewPainter(
+              mesh: widget.mesh!,
+              racer: widget.racer,
+              angle: _controller!.value * math.pi * 2,
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -76,6 +118,7 @@ class _PreviewPainter extends CustomPainter {
   });
 
   static final vm.Vector3 _lightDir = vm.Vector3(0.4, 0.85, 0.35)..normalize();
+  static final Paint _paint = Paint()..style = PaintingStyle.fill;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -107,7 +150,7 @@ class _PreviewPainter extends CustomPainter {
       final dot = (nx * _lightDir.x + n.y * _lightDir.y + nz * _lightDir.z)
           .clamp(0.0, 1.0);
       final base = racer.colorForMaterial(f.material);
-      final factor = 0.55 + dot * 0.45;
+      final factor = 0.50 + dot * 0.50;
       final col = Color.fromARGB(
         255,
         ((base.r * 255) * factor).round().clamp(0, 255),
@@ -115,22 +158,23 @@ class _PreviewPainter extends CustomPainter {
         ((base.b * 255) * factor).round().clamp(0, 255),
       );
       faces.add(_FaceDraw(
-        [a.offset, b.offset, c.offset],
-        (a.z + b.z + c.z) / 3.0,
+        a.offset,
+        b.offset,
+        c.offset,
+        (a.z + b.z + c.z) * (1.0 / 3.0),
         col,
       ));
     }
 
     faces.sort((a, b) => b.depth.compareTo(a.depth));
-    final paint = Paint()..style = PaintingStyle.fill;
     for (final fd in faces) {
       final path = Path()
-        ..moveTo(fd.pts[0].dx, fd.pts[0].dy)
-        ..lineTo(fd.pts[1].dx, fd.pts[1].dy)
-        ..lineTo(fd.pts[2].dx, fd.pts[2].dy)
+        ..moveTo(fd.p0.dx, fd.p0.dy)
+        ..lineTo(fd.p1.dx, fd.p1.dy)
+        ..lineTo(fd.p2.dx, fd.p2.dy)
         ..close();
-      paint.color = fd.color;
-      canvas.drawPath(path, paint);
+      _paint.color = fd.color;
+      canvas.drawPath(path, _paint);
     }
   }
 
@@ -147,9 +191,11 @@ class _Pt {
 }
 
 class _FaceDraw {
-  final List<Offset> pts;
+  final Offset p0;
+  final Offset p1;
+  final Offset p2;
   final double depth;
   final Color color;
 
-  const _FaceDraw(this.pts, this.depth, this.color);
+  const _FaceDraw(this.p0, this.p1, this.p2, this.depth, this.color);
 }

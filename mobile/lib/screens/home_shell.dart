@@ -25,6 +25,7 @@ class _HomeShellState extends State<HomeShell> {
   RaceTrack _selectedTrack = kRaceTracks.first;
   RacerProfile _selectedRacer = kRacers.first;
   SledMesh? _sledMesh;
+  Map<String, SledMesh> _biomeProps = const {};
   int _pendingCount = 0;
   int _refreshTick = 0;
 
@@ -41,6 +42,15 @@ class _HomeShellState extends State<HomeShell> {
     setState(() {
       _sledMesh = mesh;
     });
+
+    // Cargar los 5 props de escenario de Blender en paralelo sin bloquear la UI.
+    try {
+      final props = await SledMesh.loadBiomeProps();
+      if (!mounted) return;
+      setState(() {
+        _biomeProps = props;
+      });
+    } catch (_) {}
 
     try {
       final pending = await LocalDb.instance.countPendingLaps();
@@ -164,6 +174,7 @@ class _HomeShellState extends State<HomeShell> {
             onTrackChanged: (t) => setState(() => _selectedTrack = t),
             onRacerChanged: (r) => setState(() => _selectedRacer = r),
             sledMesh: _sledMesh,
+            biomeProps: _biomeProps,
             airplaneMode: offline,
             onLapSaved: _refreshPendingCounter,
           ),
