@@ -72,7 +72,7 @@ class _CachedTrackGeometry {
         cBL: vm.Vector3(b.x + nx * cW, b.y + 0.03, b.z + nz * cW),
       ));
 
-      if (i == 1) {
+      if (i == 2) {
         const postH = 7.2;
         final leftBase = vm.Vector3(a.x + nx * (halfRoad + 1.0), a.y, a.z + nz * (halfRoad + 1.0));
         final rightBase = vm.Vector3(a.x - nx * (halfRoad + 1.0), a.y, a.z - nz * (halfRoad + 1.0));
@@ -107,16 +107,16 @@ class _CachedTrackGeometry {
       }
 
       // Colocar props 3D de Blender a ambos lados del circuito (similar al diorama)
-      if (i % 2 == 0) {
+      if (i % 4 == 0) {
         final offL = halfRoad + 4.2 + ((i * 5) % 4);
         final offR = halfRoad + 4.6 + ((i * 3) % 4);
         props.add(_PropPlacement(
-          pos: vm.Vector3(a.x + nx * offL, a.y, a.z + nz * offL),
+          pos: vm.Vector3(a.x + nx * offL, 0.0, a.z + nz * offL),
           yaw: (i * 1.37) % (math.pi * 2),
           scale: 0.95 + ((i * 3) % 4) * 0.12,
         ));
         props.add(_PropPlacement(
-          pos: vm.Vector3(a.x - nx * offR, a.y, a.z - nz * offR),
+          pos: vm.Vector3(a.x - nx * offR, 0.0, a.z - nz * offR),
           yaw: (i * 2.13 + 0.8) % (math.pi * 2),
           scale: 0.90 + ((i * 5) % 4) * 0.12,
         ));
@@ -173,7 +173,7 @@ class RaceScenePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
-    final horizonY = h * 0.42;
+    final horizonY = h * 0.40;
 
     // Recortar estrictamente al lienzo 3D para no invadir los selectores superiores.
     canvas.save();
@@ -189,28 +189,31 @@ class RaceScenePainter extends CustomPainter {
     // 1. Cielo + atmósfera específica de cada uno de los 5 biomas
     _drawSkyAndAtmosphere(canvas, w, h, horizonY, trackId, animT);
 
-    // 2. Suelo del bioma
+    // 2. Suelo del bioma (inicia exactamente en el horizonte matemático 3D)
     canvas.drawRect(
       Rect.fromLTWH(0, horizonY, w, h - horizonY),
       Paint()..color = sim.track.groundColor,
     );
 
-    // 3. Cámara chase en tercera persona detrás del trineo del jugador
+    // 3. Cámara chase nivelada: todo punto y=0 converge al sub-píxel en horizonY
     final p = sim.player;
     const camDist = 8.2;
     const camHeight = 3.9;
+    const pitch = -0.20;
+    final focal = math.min(w, h) * 0.85;
+    final cy = horizonY - math.tan(pitch) * focal;
     final camX = p.x - math.sin(p.heading) * camDist;
-    final camY = p.y + camHeight;
+    const camY = camHeight;
     final camZ = p.z - math.cos(p.heading) * camDist;
     final camPos = vm.Vector3(camX, camY, camZ);
 
     final camera = _Camera(
       pos: camPos,
       yaw: p.heading,
-      pitch: -0.23,
-      focal: math.min(w, h) * 0.85,
+      pitch: pitch,
+      focal: focal,
       cx: w * 0.5,
-      cy: horizonY + h * 0.04,
+      cy: cy,
     );
 
     final drawItems = <_DrawPoly>[];
@@ -322,10 +325,11 @@ class RaceScenePainter extends CustomPainter {
     drawItems.sort((a, b) => b.depth.compareTo(a.depth));
 
     for (final poly in drawItems) {
-      final path = Path()..moveTo(poly.p0.dx, poly.p0.dy);
-      path.lineTo(poly.p1.dx, poly.p1.dy);
-      path.lineTo(poly.p2.dx, poly.p2.dy);
-      if (poly.p3 != null) path.lineTo(poly.p3!.dx, poly.p3!.dy);
+      final pts = poly.pts;
+      final path = Path()..moveTo(pts[0].dx, pts[0].dy);
+      for (int i = 1; i < pts.length; i++) {
+        path.lineTo(pts[i].dx, pts[i].dy);
+      }
       path.close();
       _fillPaint.color = poly.color;
       canvas.drawPath(path, _fillPaint);
@@ -512,9 +516,7 @@ class RaceScenePainter extends CustomPainter {
       final baseColor = colorForMaterial(face.material);
 
       out.add(_DrawPoly(
-        p0: p0.screen,
-        p1: p1.screen,
-        p2: p2.screen,
+        pts: [p0.screen, p1.screen, p2.screen],
         depth: depth,
         color: _shade(baseColor, light),
       ));
@@ -531,19 +533,19 @@ class RaceScenePainter extends CustomPainter {
     Color color, {
     double depthBias = 0.0,
   }) {
-    final pa = cam.project(a);
-    final pb = cam.project(b);
-    final pc = cam.project(c);
-    final pd = cam.project(d);
-    if (pa == null || pb == null || pc == null || pd == null) return;
-    final avgDepth = (pa.depth + pb.depth + pc.depth + pd.depth) * 0.25;
-    if (avgDepth > 165) return;
+    final clipped = cam.clipAndProjectQuad(a, b, c, d);
+    if (clipped.length < 3) return;
+    double sumDepth = 0.0;
+    final pts = <Offset>[];
+    for (final p in clipped) {
+      sumDepth += p.depth;
+      pts.add(p.screen);
+    }
+    final avgDepth = sumDepth / clipped.length;
+    if (avgDepth > 185) return;
 
     out.add(_DrawPoly(
-      p0: pa.screen,
-      p1: pb.screen,
-      p2: pc.screen,
-      p3: pd.screen,
+      pts: pts,
       depth: avgDepth + depthBias,
       color: color,
     ));
@@ -562,9 +564,7 @@ class RaceScenePainter extends CustomPainter {
     final pc = cam.project(c);
     if (pa == null || pb == null || pc == null) return;
     out.add(_DrawPoly(
-      p0: pa.screen,
-      p1: pb.screen,
-      p2: pc.screen,
+      pts: [pa.screen, pb.screen, pc.screen],
       depth: (pa.depth + pb.depth + pc.depth) * (1.0 / 3.0),
       color: color,
     ));
@@ -658,11 +658,63 @@ class _Camera {
     final py = dy * _cosP - rz * _sinP;
     final pz = dy * _sinP + rz * _cosP;
 
-    if (pz <= 1.1) return null;
+    if (pz <= 0.45) return null;
 
     final inv = focal / pz;
     return _Projected(Offset(cx + rx * inv, cy - py * inv), pz);
   }
+
+  /// Recorta un cuadrilátero contra el plano cercano (`pz = 0.45`) en espacio de cámara
+  /// (Sutherland-Hodgman) para eliminar huecos triangulares bajo el trineo.
+  List<_Projected> clipAndProjectQuad(
+    vm.Vector3 a,
+    vm.Vector3 b,
+    vm.Vector3 c,
+    vm.Vector3 d,
+  ) {
+    const nearZ = 0.45;
+    _CamPt toCam(vm.Vector3 world) {
+      final dx = world.x - pos.x;
+      final dy = world.y - pos.y;
+      final dz = world.z - pos.z;
+      final rx = dx * _cosY + dz * _sinY;
+      final rz = -dx * _sinY + dz * _cosY;
+      return _CamPt(rx, dy * _cosP - rz * _sinP, dy * _sinP + rz * _cosP);
+    }
+
+    final input = [toCam(a), toCam(b), toCam(c), toCam(d)];
+    final clipped = <_CamPt>[];
+    for (int i = 0; i < input.length; i++) {
+      final cur = input[i];
+      final prev = input[(i - 1 + input.length) % input.length];
+      final curIn = cur.z >= nearZ;
+      final prevIn = prev.z >= nearZ;
+      if (curIn != prevIn) {
+        final t = (nearZ - prev.z) / (cur.z - prev.z);
+        clipped.add(_CamPt(
+          prev.x + (cur.x - prev.x) * t,
+          prev.y + (cur.y - prev.y) * t,
+          nearZ,
+        ));
+      }
+      if (curIn) clipped.add(cur);
+    }
+
+    final out = <_Projected>[];
+    for (final p in clipped) {
+      final inv = focal / p.z;
+      out.add(_Projected(Offset(cx + p.x * inv, cy - p.y * inv), p.z));
+    }
+    return out;
+  }
+}
+
+class _CamPt {
+  final double x;
+  final double y;
+  final double z;
+
+  const _CamPt(this.x, this.y, this.z);
 }
 
 class _Projected {
@@ -673,18 +725,12 @@ class _Projected {
 }
 
 class _DrawPoly {
-  final Offset p0;
-  final Offset p1;
-  final Offset p2;
-  final Offset? p3;
+  final List<Offset> pts;
   final double depth;
   final Color color;
 
   const _DrawPoly({
-    required this.p0,
-    required this.p1,
-    required this.p2,
-    this.p3,
+    required this.pts,
     required this.depth,
     required this.color,
   });

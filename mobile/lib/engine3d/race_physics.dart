@@ -59,7 +59,7 @@ class RaceSimulation {
     if (track != null) this.track = track;
     if (playerRacer != null) this.playerRacer = playerRacer;
 
-    spline = this.track.sampleClosedSpline(segmentsPerSpan: 10);
+    spline = this.track.sampleClosedSpline(segmentsPerSpan: 18);
     final p0 = spline[0];
     final p1 = spline[1];
     final startHeading = math.atan2(p1.x - p0.x, p1.z - p0.z);
@@ -68,7 +68,7 @@ class RaceSimulation {
       racer: this.playerRacer,
       isPlayer: true,
       x: p0.x,
-      y: p0.y,
+      y: 0.0,
       z: p0.z,
       heading: startHeading,
     );
@@ -76,18 +76,18 @@ class RaceSimulation {
     karts = [player];
     final rivals = kRacers.where((r) => r.id != this.playerRacer.id).toList();
     for (int i = 0; i < rivals.length; i++) {
-      final progress = (0.8 + i * 0.7) % spline.length;
+      final progress = (1.5 + i * 1.3) % spline.length;
       final lane = i.isEven ? -3.0 : 3.0;
       final pos = _sampleAt(progress, lane);
       karts.add(KartState(
         racer: rivals[i],
         isPlayer: false,
         x: pos.x,
-        y: pos.y,
+        y: 0.0,
         z: pos.z,
         heading: pos.heading,
         aiProgress: progress,
-        aiSpeed: 7.4 + (i % 3) * 0.9,
+        aiSpeed: 13.0 + (i % 3) * 1.6,
         aiLaneOffset: lane,
       ));
     }
