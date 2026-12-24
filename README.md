@@ -4,7 +4,7 @@ Sistema de telemetría, cronometraje y clasificación estilo **Mario Kart** para
 
 ![Diorama 3D en Blender 5.3](blender/renders/diorama_blender.png)
 
-*Render oficial generado en vivo desde [blender/carreras_trineos_diorama.blend](blender/carreras_trineos_diorama.blend) con el servidor MCP oficial de Blender Lab (`EEVEE`, 1280×720).*
+*Render oficial generado en vivo desde [blender/carreras_trineos_diorama.blend](blender/carreras_trineos_diorama.blend) con el servidor MCP oficial de Blender Lab (`EEVEE`, 1280×720) aplicando el pipeline de `arjun988/blender-skills` (`blender-director`, `lowpoly-style`, `vehicle-artist`, `genre-racing-sports`, `lighting`).*
 
 ---
 

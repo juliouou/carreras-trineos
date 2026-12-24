@@ -1,10 +1,10 @@
-# Blender 5.3.1 MTL File: 'None'
+# Blender 5.3.1 MTL File: 'carreras_trineos_diorama.blend'
 # www.blender.org
 
 newmtl ice_highlight
-Ns 774.400024
+Ns 810.000000
 Ka 0.150000 0.150000 0.150000
-Kd 0.720000 0.940000 1.000000
+Kd 0.760000 0.950000 1.000000
 Ks 0.500000 0.500000 0.500000
 Ke 0.000000 0.000000 0.000000
 Ni 1.500000
@@ -12,7 +12,7 @@ d 1.000000
 illum 3
 
 newmtl ice_main
-Ns 705.600098
+Ns 739.600037
 Ka 0.250000 0.250000 0.250000
 Kd 0.120000 0.680000 0.960000
 Ks 0.500000 0.500000 0.500000

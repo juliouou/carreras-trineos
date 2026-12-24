@@ -1,12 +1,12 @@
-# Blender 5.3.1 MTL File: 'None'
+# Blender 5.3.1 MTL File: 'carreras_trineos_diorama.blend'
 # www.blender.org
 
 newmtl glow
-Ns 722.500000
+Ns 774.400024
 Ka 0.200000 0.200000 0.200000
-Kd 0.180000 0.920000 0.780000
+Kd 0.180000 0.940000 0.800000
 Ks 0.500000 0.500000 0.500000
-Ke 0.630000 3.220000 2.730000
+Ke 0.756000 3.948000 3.360000
 Ni 1.500000
 d 1.000000
 illum 3
