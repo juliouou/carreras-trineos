@@ -35,13 +35,22 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Future<void> _initResources() async {
+    // Cargar la malla 3D de Blender sin bloquear por la apertura de SQLite en Web.
     final mesh = await SledMesh.loadBase();
-    final pending = await LocalDb.instance.countPendingLaps();
     if (!mounted) return;
     setState(() {
       _sledMesh = mesh;
-      _pendingCount = pending;
     });
+
+    try {
+      final pending = await LocalDb.instance.countPendingLaps();
+      if (!mounted) return;
+      setState(() {
+        _pendingCount = pending;
+      });
+    } catch (_) {
+      // Si SQLite falla al iniciar, la pista y los trineos 3D siguen operativos.
+    }
   }
 
   Future<void> _refreshPendingCounter() async {

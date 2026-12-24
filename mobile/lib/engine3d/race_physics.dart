@@ -76,8 +76,8 @@ class RaceSimulation {
     karts = [player];
     final rivals = kRacers.where((r) => r.id != this.playerRacer.id).toList();
     for (int i = 0; i < rivals.length; i++) {
-      final progress = ((i + 1) * 1.8) % spline.length;
-      final lane = (i.isEven ? -1.0 : 1.0) * (2.6 + (i % 3) * 0.9);
+      final progress = (0.8 + i * 0.7) % spline.length;
+      final lane = i.isEven ? -3.0 : 3.0;
       final pos = _sampleAt(progress, lane);
       karts.add(KartState(
         racer: rivals[i],
@@ -111,6 +111,10 @@ class RaceSimulation {
   /// Avanza la simulación usando el vector normalizado del joystick (`dx` giro, `dy` acelerar).
   void step(double dt, Offset joystickInput) {
     final safeDt = dt.clamp(0.0, 0.05);
+
+    if (!running && joystickInput.distance > 0.15) {
+      running = true;
+    }
 
     if (running) {
       currentLapMs += (safeDt * 1000).round();
@@ -168,17 +172,18 @@ class RaceSimulation {
       _passedMidpoint = false;
     }
 
-    // Avanzar los 5 trineos rivales con IA sobre la spline
-    for (final k in karts) {
-      if (k.isPlayer) continue;
-      final mult = running ? 1.0 : 0.45;
-      k.aiProgress = (k.aiProgress + k.aiSpeed * mult * safeDt) % spline.length;
-      final sample = _sampleAt(k.aiProgress, k.aiLaneOffset);
-      k.x = sample.x;
-      k.y = sample.y;
-      k.z = sample.z;
-      k.heading = sample.heading;
-      k.speed = k.aiSpeed * 2.8;
+    // Avanzar los 5 trineos rivales con IA cuando la carrera esté en marcha
+    if (running) {
+      for (final k in karts) {
+        if (k.isPlayer) continue;
+        k.aiProgress = (k.aiProgress + k.aiSpeed * safeDt) % spline.length;
+        final sample = _sampleAt(k.aiProgress, k.aiLaneOffset);
+        k.x = sample.x;
+        k.y = sample.y;
+        k.z = sample.z;
+        k.heading = sample.heading;
+        k.speed = k.aiSpeed * 2.8;
+      }
     }
   }
 

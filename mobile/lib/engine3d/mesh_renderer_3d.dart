@@ -28,6 +28,11 @@ class RaceScenePainter extends CustomPainter {
     final h = size.height;
     final horizonY = h * 0.42;
 
+    // Recortar estrictamente el dibujo 3D al área del escenario para nunca
+    // invadir la barra superior de circuitos y pilotos.
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+
     // 1. Cielo con gradiente del bioma del circuito
     final skyPaint = Paint()
       ..shader = LinearGradient(
@@ -54,13 +59,13 @@ class RaceScenePainter extends CustomPainter {
 
     // 3. Configurar cámara en tercera persona detrás del trineo del jugador
     final p = sim.player;
-    final camDist = 11.0;
-    final camHeight = 5.4;
+    final camDist = 8.2;
+    final camHeight = 3.9;
     final camX = p.x - math.sin(p.heading) * camDist;
     final camY = p.y + camHeight;
     final camZ = p.z - math.cos(p.heading) * camDist;
     final yaw = p.heading;
-    final pitch = -0.22;
+    final pitch = -0.23;
 
     final camera = _Camera(
       pos: vm.Vector3(camX, camY, camZ),
@@ -156,19 +161,42 @@ class RaceScenePainter extends CustomPainter {
       }
     }
 
-    // 5. Renderizar los 6 trineos con la malla real de Blender
-    if (sledMesh != null) {
+    // 5. Renderizar sombras y los 6 trineos con la malla real de Blender
+    final meshToDraw = sledMesh;
+    final labelQueue = <_KartLabel>[];
+    if (meshToDraw != null) {
       for (final k in sim.karts) {
+        final s = k.isPlayer ? 1.55 : 1.45;
+        // Sombra proyectada en la pista bajo cada trineo
+        final shR = 1.15 * s;
+        _pushQuad(
+          drawItems,
+          camera,
+          vm.Vector3(k.x - shR, k.y + 0.04, k.z - shR * 1.15),
+          vm.Vector3(k.x + shR, k.y + 0.04, k.z - shR * 1.15),
+          vm.Vector3(k.x + shR, k.y + 0.04, k.z + shR * 1.15),
+          vm.Vector3(k.x - shR, k.y + 0.04, k.z + shR * 1.15),
+          Colors.black.withValues(alpha: 0.28),
+          depthBias: 3.5,
+        );
+
         _pushSledMesh(
           drawItems,
           camera,
-          sledMesh!,
+          meshToDraw,
           k.racer,
           vm.Vector3(k.x, k.y + 0.08, k.z),
           k.heading,
           k.bankAngle,
-          scale: k.isPlayer ? 1.25 : 1.15,
+          scale: s,
         );
+
+        if (!k.isPlayer) {
+          final tag = camera.project(vm.Vector3(k.x, k.y + 2.9 * s * 0.78, k.z));
+          if (tag != null && tag.depth > 1.5 && tag.depth < 110) {
+            labelQueue.add(_KartLabel(tag.screen, '#${k.racer.number}', k.racer.chassisColor));
+          }
+        }
       }
     }
 
@@ -194,8 +222,36 @@ class RaceScenePainter extends CustomPainter {
       }
     }
 
+    // Etiquetas flotantes discretas (#07, #14, ...) sobre los rivales IA
+    for (final lbl in labelQueue) {
+      final tp = TextPainter(
+        text: TextSpan(
+          text: lbl.text,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 10,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final padX = 5.0;
+      final padY = 2.0;
+      final pill = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: lbl.pos,
+          width: tp.width + padX * 2,
+          height: tp.height + padY * 2,
+        ),
+        const Radius.circular(6),
+      );
+      canvas.drawRRect(pill, Paint()..color = lbl.color.withValues(alpha: 0.88));
+      tp.paint(canvas, Offset(lbl.pos.dx - tp.width / 2, lbl.pos.dy - tp.height / 2));
+    }
+
     // 6. Minimapa discreto en esquina superior derecha
     _drawMinimap(canvas, size);
+    canvas.restore();
   }
 
   void _drawMountains(Canvas canvas, double w, double horizonY) {
@@ -226,17 +282,43 @@ class RaceScenePainter extends CustomPainter {
     final leftTop = vm.Vector3(leftBase.x, leftBase.y + postH, leftBase.z);
     final rightTop = vm.Vector3(rightBase.x, rightBase.y + postH, rightBase.z);
 
-    // Pancarta superior de meta
-    _pushQuad(
-      out,
-      cam,
-      leftTop,
-      rightTop,
-      vm.Vector3(rightTop.x, rightTop.y - 1.3, rightTop.z),
-      vm.Vector3(leftTop.x, leftTop.y - 1.3, leftTop.z),
-      const Color(0xFFF59E0B),
-      outline: true,
-    );
+    // Pancarta superior de meta y postes laterales
+    final bannerLeft = vm.Vector3(leftTop.x, leftTop.y - 1.3, leftTop.z);
+    final bannerRight = vm.Vector3(rightTop.x, rightTop.y - 1.3, rightTop.z);
+    final dL = cam.project(leftTop);
+    final dR = cam.project(rightTop);
+    if (dL != null && dR != null && ((dL.depth + dR.depth) * 0.5) >= 12.0) {
+      _pushQuad(
+        out,
+        cam,
+        leftTop,
+        rightTop,
+        bannerRight,
+        bannerLeft,
+        const Color(0xFFF59E0B),
+        outline: true,
+      );
+      _pushQuad(
+        out,
+        cam,
+        leftBase,
+        vm.Vector3(leftBase.x - nx * 0.8, leftBase.y, leftBase.z - nz * 0.8),
+        vm.Vector3(leftTop.x - nx * 0.8, leftTop.y, leftTop.z - nz * 0.8),
+        leftTop,
+        const Color(0xFFF8FAFC),
+        outline: true,
+      );
+      _pushQuad(
+        out,
+        cam,
+        rightBase,
+        vm.Vector3(rightBase.x + nx * 0.8, rightBase.y, rightBase.z + nz * 0.8),
+        vm.Vector3(rightTop.x + nx * 0.8, rightTop.y, rightTop.z + nz * 0.8),
+        rightTop,
+        const Color(0xFFF8FAFC),
+        outline: true,
+      );
+    }
 
     // Franja a cuadros sobre el asfalto
     const tiles = 8;
@@ -515,4 +597,12 @@ class _DrawPoly {
     required this.color,
     required this.outline,
   });
+}
+
+class _KartLabel {
+  final Offset pos;
+  final String text;
+  final Color color;
+
+  const _KartLabel(this.pos, this.text, this.color);
 }

@@ -256,10 +256,12 @@ class _RaceScreenState extends State<RaceScreen> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                CustomPaint(
-                  painter: RaceScenePainter(
-                    sim: _sim,
-                    sledMesh: widget.sledMesh,
+                ClipRect(
+                  child: CustomPaint(
+                    painter: RaceScenePainter(
+                      sim: _sim,
+                      sledMesh: widget.sledMesh,
+                    ),
                   ),
                 ),
                 // HUD superior izquierdo

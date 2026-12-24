@@ -8,24 +8,37 @@ import '../models/lap.dart';
 /// Capa de persistencia local SQLite (Offline-First).
 ///
 /// - En Android/iOS usa `sqflite` nativo directamente.
-/// - En Web (Chrome) usa `sqflite_common_ffi_web` respaldado por WebAssembly + IndexedDB.
-/// - Toda vuelta se guarda primero aquí con `sync_status = 'pending'`.
-/// - El Leaderboard lee siempre primero de esta base local.
+/// - En Web (Chrome) usa `databaseFactoryFfiWebNoWebWorker` (WASM + IndexedDB sin
+///   depender de SharedWorker, evitando bloqueos en `flutter run -d chrome`).
+/// - Si el navegador bloquea WASM/IndexedDB, usa un fallback seguro en memoria
+///   para que la interfaz 3D y el Leaderboard jamás se queden colgados.
 class LocalDb {
   LocalDb._();
   static final LocalDb instance = LocalDb._();
 
   Database? _db;
+  bool _useMemoryFallback = false;
+  final Map<String, LapEntry> _memLaps = {};
+  final Map<String, String> _memSyncMeta = {};
 
-  Future<Database> get database async {
+  bool get usingMemoryFallback => _useMemoryFallback;
+
+  Future<Database?> _tryDatabase() async {
+    if (_useMemoryFallback) return null;
     if (_db != null) return _db!;
-    _db = await _open();
-    return _db!;
+    try {
+      _db = await _open().timeout(const Duration(seconds: 5));
+      return _db!;
+    } catch (e) {
+      debugPrint('LocalDb: SQLite no disponible ($e), usando almacén local en memoria.');
+      _useMemoryFallback = true;
+      return null;
+    }
   }
 
   Future<Database> _open() async {
     if (kIsWeb) {
-      databaseFactory = databaseFactoryFfiWeb;
+      databaseFactory = databaseFactoryFfiWebNoWebWorker;
       return databaseFactory.openDatabase(
         'carreras_trineos.db',
         options: OpenDatabaseOptions(
@@ -72,7 +85,11 @@ class LocalDb {
 
   /// Guarda una vuelta al instante con `sync_status = 'pending'`.
   Future<void> insertLocalLap(LapEntry lap) async {
-    final db = await database;
+    final db = await _tryDatabase();
+    if (db == null) {
+      _memLaps.putIfAbsent(lap.id, () => lap);
+      return;
+    }
     await db.insert(
       'laps',
       lap.toDbMap(),
@@ -82,7 +99,14 @@ class LocalDb {
 
   /// Devuelve todas las vueltas pendientes de sincronizar hacia `POST /sync/batch`.
   Future<List<LapEntry>> getPendingLaps() async {
-    final db = await database;
+    final db = await _tryDatabase();
+    if (db == null) {
+      final list = _memLaps.values
+          .where((l) => l.syncStatus == SyncStatus.pending && !l.isRemoteCache)
+          .toList()
+        ..sort((a, b) => a.recordedAt.compareTo(b.recordedAt));
+      return list;
+    }
     final rows = await db.query(
       'laps',
       where: 'sync_status = ? AND is_remote_cache = 0',
@@ -93,7 +117,12 @@ class LocalDb {
   }
 
   Future<int> countPendingLaps() async {
-    final db = await database;
+    final db = await _tryDatabase();
+    if (db == null) {
+      return _memLaps.values
+          .where((l) => l.syncStatus == SyncStatus.pending && !l.isRemoteCache)
+          .length;
+    }
     final result = await db.rawQuery(
       "SELECT COUNT(*) AS cnt FROM laps WHERE sync_status = 'pending' AND is_remote_cache = 0",
     );
@@ -104,16 +133,37 @@ class LocalDb {
   /// Marca un conjunto de UUIDs como `synced`.
   Future<void> markLapsSynced(List<String> ids) async {
     if (ids.isEmpty) return;
-    final db = await database;
+    final now = DateTime.now().toUtc();
+    final db = await _tryDatabase();
+    if (db == null) {
+      for (final id in ids) {
+        final prev = _memLaps[id];
+        if (prev != null) {
+          _memLaps[id] = LapEntry(
+            id: prev.id,
+            trackId: prev.trackId,
+            driverId: prev.driverId,
+            driverName: prev.driverName,
+            lapMs: prev.lapMs,
+            syncStatus: SyncStatus.synced,
+            errorReason: null,
+            recordedAt: prev.recordedAt,
+            updatedAt: now,
+            isRemoteCache: prev.isRemoteCache,
+          );
+        }
+      }
+      return;
+    }
     final batch = db.batch();
-    final now = DateTime.now().toUtc().toIso8601String();
+    final nowIso = now.toIso8601String();
     for (final id in ids) {
       batch.update(
         'laps',
         {
           'sync_status': SyncStatus.synced.wireValue,
           'error_reason': null,
-          'updated_at': now,
+          'updated_at': nowIso,
         },
         where: 'id = ?',
         whereArgs: [id],
@@ -124,13 +174,32 @@ class LocalDb {
 
   /// Marca una vuelta como `rejected` conservando el motivo devuelto por el backend.
   Future<void> markLapRejected(String id, String reason) async {
-    final db = await database;
+    final now = DateTime.now().toUtc();
+    final db = await _tryDatabase();
+    if (db == null) {
+      final prev = _memLaps[id];
+      if (prev != null) {
+        _memLaps[id] = LapEntry(
+          id: prev.id,
+          trackId: prev.trackId,
+          driverId: prev.driverId,
+          driverName: prev.driverName,
+          lapMs: prev.lapMs,
+          syncStatus: SyncStatus.rejected,
+          errorReason: reason,
+          recordedAt: prev.recordedAt,
+          updatedAt: now,
+          isRemoteCache: prev.isRemoteCache,
+        );
+      }
+      return;
+    }
     await db.update(
       'laps',
       {
         'sync_status': SyncStatus.rejected.wireValue,
         'error_reason': reason,
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
+        'updated_at': now.toIso8601String(),
       },
       where: 'id = ?',
       whereArgs: [id],
@@ -143,9 +212,31 @@ class LocalDb {
     required List<Map<String, dynamic>> remoteEntries,
   }) async {
     if (remoteEntries.isEmpty) return;
-    final db = await database;
-    final batch = db.batch();
+    final db = await _tryDatabase();
+    if (db == null) {
+      for (final entry in remoteEntries) {
+        final driverId = entry['driver_id'] as String;
+        final driverName = entry['driver_name'] as String;
+        final bestLapMs = (entry['best_lap_ms'] as num).toInt();
+        final updatedAt = DateTime.parse(entry['updated_at'] as String).toUtc();
+        final syntheticId = 'remote-best::$trackId::$driverId';
+        _memLaps[syntheticId] = LapEntry(
+          id: syntheticId,
+          trackId: trackId,
+          driverId: driverId,
+          driverName: driverName,
+          lapMs: bestLapMs,
+          syncStatus: SyncStatus.synced,
+          errorReason: null,
+          recordedAt: updatedAt,
+          updatedAt: updatedAt,
+          isRemoteCache: true,
+        );
+      }
+      return;
+    }
 
+    final batch = db.batch();
     for (final entry in remoteEntries) {
       final driverId = entry['driver_id'] as String;
       final driverName = entry['driver_name'] as String;
@@ -177,7 +268,14 @@ class LocalDb {
   /// Lee todas las vueltas de un circuito (incluyendo pending, synced y rejected)
   /// excluyendo snapshots sintéticos del servidor para el historial detallado.
   Future<List<LapEntry>> getRecordedLapsByTrack(String trackId) async {
-    final db = await database;
+    final db = await _tryDatabase();
+    if (db == null) {
+      final list = _memLaps.values
+          .where((l) => l.trackId == trackId && !l.isRemoteCache)
+          .toList()
+        ..sort((a, b) => b.recordedAt.compareTo(a.recordedAt));
+      return list;
+    }
     final rows = await db.query(
       'laps',
       where: 'track_id = ? AND is_remote_cache = 0',
@@ -189,7 +287,11 @@ class LocalDb {
 
   /// Lee siempre primero de SQLite local para construir el Leaderboard offline-first.
   Future<List<LeaderboardRow>> getLocalLeaderboard(String trackId) async {
-    final db = await database;
+    final db = await _tryDatabase();
+    if (db == null) {
+      final entries = _memLaps.values.where((l) => l.trackId == trackId).toList();
+      return computeLocalLeaderboard(entries);
+    }
     final rows = await db.query(
       'laps',
       where: 'track_id = ?',
@@ -200,7 +302,8 @@ class LocalDb {
   }
 
   Future<String?> getLastSyncTimestamp(String trackId) async {
-    final db = await database;
+    final db = await _tryDatabase();
+    if (db == null) return _memSyncMeta[trackId];
     final rows = await db.query(
       'sync_meta',
       where: 'track_id = ?',
@@ -212,7 +315,11 @@ class LocalDb {
   }
 
   Future<void> setLastSyncTimestamp(String trackId, String isoTimestamp) async {
-    final db = await database;
+    final db = await _tryDatabase();
+    if (db == null) {
+      _memSyncMeta[trackId] = isoTimestamp;
+      return;
+    }
     await db.insert(
       'sync_meta',
       {

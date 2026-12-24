@@ -31,11 +31,76 @@ class SledMesh {
   static SledMesh? _cached;
 
   /// Carga y cachea la malla base exportada por Blender.
+  /// Si el asset fallara por cualquier motivo, usa una malla procedural de respaldo
+  /// con los mismos 5 materiales para que los trineos siempre sean visibles.
   static Future<SledMesh> loadBase() async {
     if (_cached != null) return _cached!;
-    final raw = await rootBundle.loadString('assets/models/trineo_base.obj');
-    _cached = parseObj(raw);
+    try {
+      final raw = await rootBundle.loadString('assets/models/trineo_base.obj');
+      final parsed = parseObj(raw);
+      _cached = parsed.faces.isNotEmpty ? parsed : proceduralFallback();
+    } catch (_) {
+      _cached = proceduralFallback();
+    }
     return _cached!;
+  }
+
+  /// Malla low-poly de respaldo en memoria (mismos 5 materiales que Blender).
+  static SledMesh proceduralFallback() {
+    final vertices = <Vector3>[];
+    final faces = <MeshFace>[];
+
+    void addBox(
+      double cx,
+      double cy,
+      double cz,
+      double sx,
+      double sy,
+      double sz,
+      String mat,
+    ) {
+      final hx = sx * 0.5;
+      final hy = sy * 0.5;
+      final hz = sz * 0.5;
+      final base = vertices.length;
+      vertices.addAll([
+        Vector3(cx - hx, cy - hy, cz - hz),
+        Vector3(cx + hx, cy - hy, cz - hz),
+        Vector3(cx + hx, cy + hy, cz - hz),
+        Vector3(cx - hx, cy + hy, cz - hz),
+        Vector3(cx - hx, cy - hy, cz + hz),
+        Vector3(cx + hx, cy - hy, cz + hz),
+        Vector3(cx + hx, cy + hy, cz + hz),
+        Vector3(cx - hx, cy + hy, cz + hz),
+      ]);
+      const quads = [
+        [0, 1, 2, 3],
+        [5, 4, 7, 6],
+        [4, 0, 3, 7],
+        [1, 5, 6, 2],
+        [3, 2, 6, 7],
+        [4, 5, 1, 0],
+      ];
+      for (final q in quads) {
+        final a = base + q[0];
+        final b = base + q[1];
+        final c = base + q[2];
+        final d = base + q[3];
+        final n1 = (vertices[b] - vertices[a]).cross(vertices[c] - vertices[a]);
+        if (n1.length2 > 1e-9) n1.normalize();
+        faces.add(MeshFace(a: a, b: b, c: c, material: mat, normal: n1));
+        faces.add(MeshFace(a: a, b: c, c: d, material: mat, normal: n1));
+      }
+    }
+
+    addBox(-0.62, 0.08, 0.0, 0.16, 0.12, 2.35, 'runners');
+    addBox(0.62, 0.08, 0.0, 0.16, 0.12, 2.35, 'runners');
+    addBox(0.0, 0.44, 0.0, 1.24, 0.34, 2.20, 'chassis');
+    addBox(0.0, 0.42, 1.22, 0.90, 0.24, 0.62, 'chassis');
+    addBox(0.0, 0.88, -1.04, 1.38, 0.12, 0.28, 'accent');
+    addBox(0.0, 0.88, -0.20, 0.56, 0.54, 0.44, 'suit');
+    addBox(0.0, 1.38, -0.18, 0.58, 0.54, 0.62, 'helmet');
+    return SledMesh(vertices: vertices, faces: faces);
   }
 
   /// Parsea texto OBJ triangulado (soporta quads haciendo fan triangulation).
