@@ -1,0 +1,515 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:uuid/uuid.dart';
+
+import '../data/local_db.dart';
+import '../engine3d/mesh_renderer_3d.dart';
+import '../engine3d/obj_parser.dart';
+import '../engine3d/race_physics.dart';
+import '../models/lap.dart';
+import '../models/racer.dart';
+import '../models/track.dart';
+import '../widgets/sled_preview_3d.dart';
+import '../widgets/virtual_joystick.dart';
+
+/// Pantalla principal de simulación 3D:
+/// - Selector de los 5 circuitos y 6 competidores (trineo base de Blender).
+/// - Conducción con joystick virtual (y soporte de teclado WASD / Flechas).
+/// - Botón "Iniciar / Registrar vuelta" que guarda al instante en SQLite con UUID y `pending`.
+class RaceScreen extends StatefulWidget {
+  const RaceScreen({
+    super.key,
+    required this.selectedTrack,
+    required this.selectedRacer,
+    required this.onTrackChanged,
+    required this.onRacerChanged,
+    required this.sledMesh,
+    required this.airplaneMode,
+    required this.onLapSaved,
+  });
+
+  final RaceTrack selectedTrack;
+  final RacerProfile selectedRacer;
+  final ValueChanged<RaceTrack> onTrackChanged;
+  final ValueChanged<RacerProfile> onRacerChanged;
+  final SledMesh? sledMesh;
+  final bool airplaneMode;
+  final Future<void> Function() onLapSaved;
+
+  @override
+  State<RaceScreen> createState() => _RaceScreenState();
+}
+
+class _RaceScreenState extends State<RaceScreen> {
+  final Uuid _uuid = const Uuid();
+  late RaceSimulation _sim;
+  Timer? _ticker;
+  DateTime _lastTick = DateTime.now();
+  Offset _joystickInput = Offset.zero;
+  final Set<LogicalKeyboardKey> _pressedKeys = {};
+  final FocusNode _focusNode = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _sim = RaceSimulation(
+      track: widget.selectedTrack,
+      playerRacer: widget.selectedRacer,
+    );
+    _lastTick = DateTime.now();
+    _ticker = Timer.periodic(const Duration(milliseconds: 16), (_) {
+      final now = DateTime.now();
+      final dt = now.difference(_lastTick).inMicroseconds / 1e6;
+      _lastTick = now;
+      final input = _mergedInput();
+      _sim.step(dt, input);
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant RaceScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedTrack.id != widget.selectedTrack.id ||
+        oldWidget.selectedRacer.id != widget.selectedRacer.id) {
+      _sim.reset(
+        track: widget.selectedTrack,
+        playerRacer: widget.selectedRacer,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  Offset _mergedInput() {
+    double dx = _joystickInput.dx;
+    double dy = _joystickInput.dy;
+
+    if (_pressedKeys.contains(LogicalKeyboardKey.arrowLeft) ||
+        _pressedKeys.contains(LogicalKeyboardKey.keyA)) {
+      dx -= 1.0;
+    }
+    if (_pressedKeys.contains(LogicalKeyboardKey.arrowRight) ||
+        _pressedKeys.contains(LogicalKeyboardKey.keyD)) {
+      dx += 1.0;
+    }
+    if (_pressedKeys.contains(LogicalKeyboardKey.arrowUp) ||
+        _pressedKeys.contains(LogicalKeyboardKey.keyW)) {
+      dy -= 1.0;
+    }
+    if (_pressedKeys.contains(LogicalKeyboardKey.arrowDown) ||
+        _pressedKeys.contains(LogicalKeyboardKey.keyS)) {
+      dy += 1.0;
+    }
+
+    return Offset(dx.clamp(-1.0, 1.0), dy.clamp(-1.0, 1.0));
+  }
+
+  Future<void> _saveLapToLocalSqlite(int lapMs, {String label = 'Vuelta'}) async {
+    final now = DateTime.now().toUtc();
+    final entry = LapEntry(
+      id: _uuid.v4(),
+      trackId: widget.selectedTrack.id,
+      driverId: widget.selectedRacer.id,
+      driverName: widget.selectedRacer.name,
+      lapMs: lapMs,
+      syncStatus: SyncStatus.pending,
+      recordedAt: now,
+      updatedAt: now,
+    );
+
+    await LocalDb.instance.insertLocalLap(entry);
+    await widget.onLapSaved();
+
+    if (!mounted) return;
+    final isWarning = lapMs < kMinValidLapMs;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: isWarning ? const Color(0xFFB45309) : const Color(0xFF047857),
+        behavior: SnackBarBehavior.floating,
+        content: Text(
+          '$label guardada en SQLite (pending): ${formatLapMs(lapMs)} ($lapMs ms) '
+          '• UUID ${entry.id.substring(0, 8)}...'
+          '${isWarning ? " — Será rechazada al sincronizar (< 40000 ms)" : ""}',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _onMainButtonPressed() async {
+    if (!_sim.running) {
+      setState(() => _sim.startRace());
+      _focusNode.requestFocus();
+      return;
+    }
+    final measuredMs = _sim.currentLapMs;
+    setState(() => _sim.startRace());
+    await _saveLapToLocalSqlite(measuredMs, label: 'Vuelta cronometrada');
+  }
+
+  void _openDemoQuickMenu() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF0F172A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Acciones rápidas para demo en clase',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Permite probar al instante las reglas del backend (mínimo 40,000 ms e idempotencia) sin esperar 40s por vuelta.',
+                style: TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+              const SizedBox(height: 14),
+              ListTile(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                tileColor: const Color(0xFF064E3B),
+                leading: const Icon(Icons.timer, color: Color(0xFF34D399)),
+                title: const Text('Registrar vuelta válida simulada',
+                    style: TextStyle(color: Colors.white)),
+                subtitle: const Text('44,250 ms (supera mínimo de 40,000 ms)',
+                    style: TextStyle(color: Colors.white70)),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final offset = (DateTime.now().millisecond % 7000);
+                  await _saveLapToLocalSqlite(
+                    41500 + offset,
+                    label: 'Vuelta válida (demo)',
+                  );
+                },
+              ),
+              const SizedBox(height: 10),
+              ListTile(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                tileColor: const Color(0xFF7C2D12),
+                leading: const Icon(Icons.warning_amber, color: Color(0xFFFBBF24)),
+                title: const Text('Registrar vuelta inválida / trampa',
+                    style: TextStyle(color: Colors.white)),
+                subtitle: const Text('18,500 ms (debe rechazarse al sincronizar)',
+                    style: TextStyle(color: Colors.white70)),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await _saveLapToLocalSqlite(
+                    18500,
+                    label: 'Vuelta inválida (demo)',
+                  );
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final speedKmh = (_sim.player.speed.abs() * 3.8).round();
+
+    return KeyboardListener(
+      focusNode: _focusNode,
+      autofocus: true,
+      onKeyEvent: (event) {
+        if (event is KeyDownEvent) {
+          _pressedKeys.add(event.logicalKey);
+        } else if (event is KeyUpEvent) {
+          _pressedKeys.remove(event.logicalKey);
+        }
+      },
+      child: Column(
+        children: [
+          // Selector compacto de circuito (5) y piloto (6)
+          _SelectorsBar(
+            selectedTrack: widget.selectedTrack,
+            selectedRacer: widget.selectedRacer,
+            onTrackChanged: widget.onTrackChanged,
+            onRacerChanged: widget.onRacerChanged,
+            sledMesh: widget.sledMesh,
+          ),
+          // Escenario 3D interactivo
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                CustomPaint(
+                  painter: RaceScenePainter(
+                    sim: _sim,
+                    sledMesh: widget.sledMesh,
+                  ),
+                ),
+                // HUD superior izquierdo
+                Positioned(
+                  left: 12,
+                  top: 12,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.56),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: Colors.white24),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              widget.airplaneMode ? Icons.airplanemode_active : Icons.wifi,
+                              size: 14,
+                              color: widget.airplaneMode
+                                  ? const Color(0xFFF87171)
+                                  : const Color(0xFF34D399),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              widget.selectedTrack.name,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          formatLapMs(_sim.currentLapMs),
+                          style: const TextStyle(
+                            color: Color(0xFF38BDF8),
+                            fontWeight: FontWeight.w800,
+                            fontSize: 24,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        Text(
+                          '$speedKmh km/h  •  Avance ${_sim.progressPercent}%  •  #${widget.selectedRacer.number}',
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                // Joystick virtual (inferior izquierda)
+                Positioned(
+                  left: 18,
+                  bottom: 18,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      VirtualJoystick(
+                        onChanged: (offset) => _joystickInput = offset,
+                      ),
+                      const SizedBox(height: 4),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Text(
+                          'Joystick / WASD',
+                          style: TextStyle(color: Colors.white70, fontSize: 10),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                // Botones de acción (inferior derecha)
+                Positioned(
+                  right: 16,
+                  bottom: 22,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: _openDemoQuickMenu,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.black.withValues(alpha: 0.65),
+                          foregroundColor: const Color(0xFFFBBF24),
+                        ),
+                        icon: const Icon(Icons.bolt, size: 18),
+                        label: const Text('Demo rápida'),
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        height: 52,
+                        child: FilledButton.icon(
+                          onPressed: _onMainButtonPressed,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: _sim.running
+                                ? const Color(0xFF10B981)
+                                : const Color(0xFF0284C7),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 18),
+                          ),
+                          icon: Icon(
+                            _sim.running ? Icons.flag : Icons.play_arrow,
+                          ),
+                          label: Text(
+                            _sim.running ? 'Registrar vuelta' : 'Iniciar / Registrar vuelta',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SelectorsBar extends StatelessWidget {
+  const _SelectorsBar({
+    required this.selectedTrack,
+    required this.selectedRacer,
+    required this.onTrackChanged,
+    required this.onRacerChanged,
+    required this.sledMesh,
+  });
+
+  final RaceTrack selectedTrack;
+  final RacerProfile selectedRacer;
+  final ValueChanged<RaceTrack> onTrackChanged;
+  final ValueChanged<RacerProfile> onRacerChanged;
+  final SledMesh? sledMesh;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: const Color(0xFF0F172A),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Column(
+        children: [
+          // 5 circuitos
+          SizedBox(
+            height: 36,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: kRaceTracks.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final track = kRaceTracks[index];
+                final active = track.id == selectedTrack.id;
+                return ChoiceChip(
+                  selected: active,
+                  label: Text('${index + 1}. ${track.name}'),
+                  onSelected: (_) => onTrackChanged(track),
+                  selectedColor: const Color(0xFF0284C7),
+                  labelStyle: TextStyle(
+                    color: active ? Colors.white : Colors.white70,
+                    fontSize: 12,
+                    fontWeight: active ? FontWeight.bold : FontWeight.normal,
+                  ),
+                  backgroundColor: Colors.white10,
+                  side: BorderSide(
+                    color: active ? const Color(0xFF38BDF8) : Colors.white24,
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 8),
+          // 6 competidores con vista previa 3D real del trineo de Blender
+          SizedBox(
+            height: 62,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: kRacers.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final racer = kRacers[index];
+                final active = racer.id == selectedRacer.id;
+                return InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => onRacerChanged(racer),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: active
+                          ? racer.chassisColor.withValues(alpha: 0.25)
+                          : Colors.white.withValues(alpha: 0.06),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: active ? racer.chassisColor : Colors.white24,
+                        width: active ? 2 : 1,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SledPreview3D(
+                          mesh: sledMesh,
+                          racer: racer,
+                          width: 48,
+                          height: 44,
+                        ),
+                        const SizedBox(width: 6),
+                        Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '#${racer.number} ${racer.name}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                            ),
+                            Text(
+                              racer.nickname,
+                              style: const TextStyle(
+                                color: Colors.white60,
+                                fontSize: 10,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

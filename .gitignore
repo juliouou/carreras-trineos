@@ -1,0 +1,27 @@
+# Rust backend build artifacts
+backend/target/
+backend/Cargo.lock
+
+# Flutter build artifacts
+mobile/build/
+mobile/.dart_tool/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/.packages
+mobile/pubspec.lock
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Environment & logs
+.env
+.env.*
+*.log
+*.bak
+
+# Blender backup files
+*.blend1
+*.blend2

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Configuración de seguridad de red para Android alineada con app-store-compliance:
+  - Por defecto se bloquea HTTP sin cifrar (cleartextTrafficPermitted="false").
+  - Solo se permite HTTP local hacia localhost, 127.0.0.1 y 10.0.2.2 (emulador)
+    para pruebas académicas contra Docker Compose en laboratorio.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>
